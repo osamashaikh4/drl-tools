@@ -68,7 +68,8 @@ function rman_launch(array $job): array
 
 // One-time setup of each VM, kept in data/setup.json:
 //   {bcode: {dbb: 'E:\\DBB' ('' = the VM has none: cleanup is skipped), log: 'log', folder: 'Main',
-//            ggsci: 'E:\\goldengate', extracts: ['EXT001', ...]}}
+//            ggsci: 'E:\\goldengate', extracts: ['EXT001', ...],
+//            backupset: 'E:\\app\\Administrator\\flash_recovery_area\\DRL\\BACKUPSET' (saved on first use)}}
 // Filled by Detect (detect.ps1); the branch folder and the extracts can be changed on the page.
 function rman_setup(): array
 {
@@ -202,6 +203,8 @@ function rman_all_statuses(): array
 //   GET  ?action=log&bcode=..&offset=n        a VM's run log from byte n
 //   GET  ?action=disk&bcode=..                free space of the VM's drives and its DBB subfolders
 //   GET  ?action=gg&bcode=..                  the VM's GoldenGate manager and extracts (ggsci info all)
+//   GET  ?action=backupset&bcode=..           day folders of the VM's flash_recovery_area\<DB>\BACKUPSET
+//   POST action=backupset bcode=.. days[]=..  delete those day folders (never the latest backup), then rman crosscheck
 //   POST action=detect bcode=..               find the VM's DBB, log folder, GoldenGate and extracts; save them
 //   POST action=save bcode=.. folder=.. | extracts[]=..   change the branch folder or the extracts
 //   POST action=run    bcodes[]=..            queue a run on these VMs (one worker, one VM at a time)
@@ -256,7 +259,7 @@ if ($action !== '') {
         'RM_USER' => (string) ($config['user'] ?? ''),
         'RM_PASS' => (string) ($config['password'] ?? ''),
     ] : null;
-    if (in_array($action, ['disk', 'gg', 'detect', 'save'], true) && $vmEnv === null) {
+    if (in_array($action, ['disk', 'gg', 'backupset', 'detect', 'save'], true) && $vmEnv === null) {
         http_response_code(400);
         echo json_encode(['ok' => false, 'error' => 'Unknown branch']);
         exit();
@@ -275,6 +278,44 @@ if ($action !== '') {
 
     if ($action === 'gg') {
         echo json_encode(rman_ps_script('detect.ps1', $vmEnv + ['RM_GGSCI' => (string) ($setup[$bcode]['ggsci'] ?? '')]));
+        exit();
+    }
+
+    // Day folders of the VM's BACKUPSET (and, on POST with days[], deleting the chosen ones). The folder
+    // is found on first use and saved with the VM's setup.
+    if ($action === 'backupset') {
+        $days = [];
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $days = array_values(array_unique(array_map('strval', (array) ($_POST['days'] ?? []))));
+            if (!$days || array_filter($days, fn($d) => !preg_match('/^\d{4}_\d{2}_\d{2}$/', $d))) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'Choose the day folders to delete']);
+                exit();
+            }
+            $st = rman_all_statuses()[$bcode] ?? null;
+            if (in_array($st['state'] ?? '', ['queued', 'running'], true)) {
+                echo json_encode(['ok' => false, 'error' => 'RMan is queued or running on this VM; delete backups after it finishes']);
+                exit();
+            }
+        }
+        $r = rman_ps_script('backupset.ps1', $vmEnv + [
+            'RM_BACKUPSET' => (string) ($setup[$bcode]['backupset'] ?? ''),
+            'RM_DELETE'    => implode(',', $days),
+        ]);
+        if (!empty($r['ok']) && isset($setup[$bcode]) && ($setup[$bcode]['backupset'] ?? '') !== $r['path']) {
+            $lock = fopen($dataDir . '/queue.lock', 'c');
+            flock($lock, LOCK_EX);
+            $setup = rman_setup();
+            if (isset($setup[$bcode])) {
+                $setup[$bcode]['backupset'] = (string) $r['path'];
+                rman_save_setup($setup);
+            }
+            flock($lock, LOCK_UN);
+        }
+        if ($days) {
+            @file_put_contents($dataDir . '/backupset.log', date('Y-m-d H:i:s') . " $by $bcode deleted " . implode(',', (array) ($r['deleted'] ?? [])) . (empty($r['ok']) ? ' error: ' . ($r['error'] ?? '') : '') . "\r\n", FILE_APPEND);
+        }
+        echo json_encode($r);
         exit();
     }
 
@@ -303,7 +344,7 @@ if ($action !== '') {
             'folder'   => in_array($old['folder'] ?? '', (array) ($d['folders'] ?? []), true) ? $old['folder'] : (string) ($d['folder'] ?? ''),
             'ggsci'    => (string) ($d['ggsci'] ?? ''),
             'extracts' => $keep ?: rman_default_extracts((array) ($d['extracts'] ?? [])),
-        ];
+        ] + (isset($old['backupset']) ? ['backupset' => $old['backupset']] : []);
         rman_save_setup($setup);
         flock($lock, LOCK_UN);
         echo json_encode(['ok' => true, 'detected' => $d, 'setup' => $setup[$bcode], 'ready' => rman_ready($setup[$bcode])]);
@@ -466,7 +507,7 @@ include __DIR__ . '/../header.php';
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div class="max-w-3xl">
             <h1 class="text-2xl font-bold text-slate-900">RMan</h1>
-            <p class="text-sm text-slate-500">RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in the VM's <span class="font-mono">DBB\log</span> and branch folder (keeping today's and yesterday's; skipped on VMs without DBB) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span> → empty the recycle bin. A step that fails stops the run on that VM.</p>
+            <p class="text-sm text-slate-500">RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in the VM's <span class="font-mono">DBB\log</span> and branch folder (keeping today's and yesterday's; skipped on VMs without DBB) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span> → empty the recycle bin. A step that fails stops the run on that VM. Old RMAN backup sets can be deleted by hand with <span class="font-semibold">Backups ▾</span> on a row.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             <button id="detectAll" <?= $config ? '' : 'disabled' ?> class="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 disabled:opacity-60 disabled:cursor-not-allowed">Detect setup</button>
@@ -525,6 +566,7 @@ include __DIR__ . '/../header.php';
                         <td class="px-3 py-3 vm-setup text-xs"></td>
                         <td class="px-3 py-3 vm-run text-xs text-slate-400">Never run</td>
                         <td class="px-4 py-3 text-right whitespace-nowrap">
+                            <button type="button" class="vm-bs text-xs font-semibold text-slate-600 hover:text-slate-900 mr-3 disabled:opacity-50" <?= $config ? '' : 'disabled' ?> title="Delete old backup sets (flash_recovery_area\…\BACKUPSET)">Backups ▾</button>
                             <button type="button" class="vm-log text-xs font-semibold text-slate-600 hover:text-slate-900 mr-3" aria-expanded="false">Log ▾</button>
                             <button type="button" class="vm-go px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed" <?= $config ? '' : 'disabled' ?>>Run</button>
                         </td>
@@ -719,6 +761,75 @@ include __DIR__ . '/../header.php';
                 toast(true, esc(nameOf(bcode)) + ': ' + (chosen.length ? 'extracts ' + esc(chosen.join(', ')) + ' saved' : 'extracts cleared'));
                 $panel.remove();
             });
+        });
+
+        // ---- Old backup sets (optional, chosen by hand) -----------------------------------------------
+        function bsHtml(bcode, r) {
+            const days = r.days || [];
+            const rows = days.map((d) => {
+                const latest = d.name === r.latest;
+                return `<tr class="border-t border-slate-200">
+                    <td class="py-1 pr-2"><input type="checkbox" class="bs-x" value="${esc(d.name)}" data-bytes="${d.bytes}"${latest ? ' disabled title="Latest backup: always kept"' : ''}></td>
+                    <td class="py-1 pr-4 font-mono font-semibold text-slate-800">${esc(d.name.replace(/_/g, '-'))}</td>
+                    <td class="py-1 pr-4 tabular-nums text-right">${d.files} file${d.files === 1 ? '' : 's'}</td>
+                    <td class="py-1 pr-4 tabular-nums text-right">${gb(d.bytes)}</td>
+                    <td class="py-1 text-slate-400">${esc(d.newest)}${latest ? ' <span class="ml-1 text-emerald-700 font-semibold">latest backup · kept</span>' : ''}</td>
+                </tr>`;
+            }).join('');
+            return `<div class="mb-2 text-slate-700">Backup sets in <span class="font-mono">${esc(r.path)}</span>. Tick the days to delete; after deleting, RMAN crosschecks so it forgets them. The latest backup cannot be deleted.</div>
+                ${days.length ? `<table class="text-xs"><thead><tr class="text-slate-500"><th class="py-1 pr-2 text-left"><input type="checkbox" class="bs-all" title="All except the latest"></th><th class="py-1 pr-4 text-left">Day</th><th class="py-1 pr-4 text-right">Files</th><th class="py-1 pr-4 text-right">Size</th><th class="py-1 text-left">Last written</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="text-slate-500">No backup sets.</p>'}
+                <div class="mt-3 flex items-center gap-3"><button type="button" class="bs-del px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-500 font-semibold text-white disabled:opacity-50" disabled>Delete selected</button><span class="bs-sum text-slate-500"></span></div>`;
+        }
+
+        function loadBackups(bcode, $box, data) {
+            const post = !!data;
+            $box.html(SPINNER + (post ? ' Deleting and running RMAN crosscheck on the VM…' : ' Reading the backup sets on the VM…'));
+            return $.ajax({ url: 'index.php', method: post ? 'POST' : 'GET', data: Object.assign({ action: 'backupset', bcode }, data || {}), dataType: 'json', timeout: post ? 900000 : 120000 })
+                .done((r) => {
+                    if (!r.ok) {
+                        $box.html('<span class="text-red-700 break-words">' + esc(r.error) + '</span>');
+                        return;
+                    }
+                    if (setup[bcode]) setup[bcode].backupset = r.path;
+                    $box.html(bsHtml(bcode, r));
+                    if (post) {
+                        const msg = (r.deleted || []).length + ' day(s) deleted, ' + gb(r.freed || 0) + ' freed' + (r.rman ? ' · ' + r.rman : '');
+                        toast(!(r.failed || []).length && r.rmanOk !== false, esc(nameOf(bcode)) + ': ' + esc(msg) + ((r.failed || []).length ? ' · not deleted: ' + esc(r.failed.join(', ')) : ''));
+                        checkDisk(bcode);
+                    }
+                })
+                .fail(() => $box.html('<span class="text-red-700">Could not reach the backup sets on the VM</span>'));
+        }
+
+        $(document).on('click', '.vm-bs', function() {
+            const $btn = $(this), $r = $btn.closest('.vm'), bcode = String($r.data('bcode'));
+            const $open = $r.nextUntil('.vm', '.vm-bs-row');
+            if ($open.length) { $open.remove(); $btn.text('Backups ▾'); return; }
+            $btn.text('Hide ▴');
+            const $box = $('<div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-500"></div>');
+            $('<tr class="vm-bs-row"></tr>').attr('data-bcode', bcode).append($('<td colspan="5" class="px-4 pb-4"></td>').append($box)).insertAfter($r);
+            loadBackups(bcode, $box);
+        });
+
+        $(document).on('change', '.bs-all', function() {
+            $(this).closest('.vm-bs-row').find('.bs-x:not(:disabled)').prop('checked', this.checked).first().trigger('change');
+        });
+
+        $(document).on('change', '.bs-x', function() {
+            const $p = $(this).closest('.vm-bs-row'), $sel = $p.find('.bs-x:checked');
+            const bytes = $sel.get().reduce((a, el) => a + Number(el.dataset.bytes || 0), 0);
+            $p.find('.bs-del').prop('disabled', !$sel.length);
+            $p.find('.bs-sum').text($sel.length ? $sel.length + ' day(s), ' + gb(bytes) : '');
+        });
+
+        $(document).on('click', '.bs-del', function() {
+            const $p = $(this).closest('.vm-bs-row'), bcode = String($p.attr('data-bcode'));
+            const days = $p.find('.bs-x:checked').map((_, el) => el.value).get();
+            if (!days.length) return;
+            const st = statuses[bcode];
+            if (st && (st.state === 'queued' || st.state === 'running')) return toast(false, 'RMan is queued or running on this VM; delete backups after it finishes');
+            if (!confirm('Delete these backup sets on ' + nameOf(bcode) + '?\n\n' + days.join('\n') + '\n\n' + $p.find('.bs-sum').text() + '. This cannot be undone; a restore from these backups will no longer be possible.')) return;
+            loadBackups(bcode, $p.find('td > div'), { days });
         });
 
         $(document).on('click', '.vm-why', function() {
