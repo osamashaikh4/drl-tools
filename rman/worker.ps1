@@ -16,6 +16,7 @@
 #   backup    rman: backup database plus archivelog
 #   switch    sqlplus / as sysdba: alter system switch logfile
 #   obsolete  rman: delete obsolete (answered Y)
+#   recycle   empty the recycle bin on every fixed drive
 param([Parameter(Mandatory = $true)][string]$Job)
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +36,7 @@ $STEPS = [ordered]@{
     backup   = 'RMAN backup database plus archivelog'
     switch   = 'Switch logfile'
     obsolete = 'RMAN delete obsolete'
+    recycle  = 'Empty recycle bin'
 }
 
 function Now { (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
@@ -289,7 +291,28 @@ function Step-Obsolete($vm) {
     return '' + [int]$deleted + ' obsolete object(s) deleted'
 }
 
-$RUN = @{ cleanup = 'Step-Cleanup'; gg = 'Step-GoldenGate'; backup = 'Step-Backup'; switch = 'Step-Switch'; obsolete = 'Step-Obsolete' }
+# Empties the recycle bin of every user on every fixed drive: X:\$Recycle.Bin is removed on the VM
+# (rd /s /q) and Windows creates it again when needed. Files still in use stay and are only reported.
+function Step-RecycleBin($vm) {
+    $free = {
+        $h = @{}
+        Get-CimInstance -CimSession $vm.session -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { $h[$_.DeviceID] = [double]$_.FreeSpace }
+        $h
+    }
+    $before = & $free
+    $batch  = @($before.Keys | Sort-Object | ForEach-Object { 'if exist ' + $_ + '\$Recycle.Bin rd /s /q ' + $_ + '\$Recycle.Bin' })
+    if (-not $batch.Count) { return 'No fixed drives found' }
+    $r = Invoke-VmBatch $vm $batch
+    $after = & $free
+    $freed = 0
+    foreach ($d in $before.Keys) { if ($after.ContainsKey($d)) { $freed += [Math]::Max(0, $after[$d] - $before[$d]) } }
+    $note = 'Emptied on ' + (@($before.Keys | Sort-Object) -join ', ') + ', about ' + ('{0:N1}' -f ($freed / 1GB)) + ' GB freed'
+    $left = @($r.lines | Where-Object { $_.Trim() }).Count
+    if ($left) { $note += ' (' + $left + ' message(s), some items may be in use)' }
+    return $note
+}
+
+$RUN = @{ cleanup = 'Step-Cleanup'; gg = 'Step-GoldenGate'; backup = 'Step-Backup'; switch = 'Step-Switch'; obsolete = 'Step-Obsolete'; recycle = 'Step-RecycleBin' }
 
 # ---- One VM -------------------------------------------------------------------------------------
 

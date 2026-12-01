@@ -64,7 +64,7 @@ return [
     ],
     'rman' => [
         'name'        => 'RMan',
-        'description' => 'RMAN maintenance on each DB VM: clear old backup logs, check GoldenGate, back up, switch logfile, delete obsolete.',
+        'description' => 'RMAN maintenance on each DB VM: clear old backup logs, check GoldenGate, back up, switch logfile, delete obsolete, empty recycle bin.',
         'folder'      => 'rman',
         'color'       => 'sky',
         'icon'        => 'M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4',

@@ -466,7 +466,7 @@ include __DIR__ . '/../header.php';
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div class="max-w-3xl">
             <h1 class="text-2xl font-bold text-slate-900">RMan</h1>
-            <p class="text-sm text-slate-500">RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in the VM's <span class="font-mono">DBB\log</span> and branch folder (keeping today's and yesterday's; skipped on VMs without DBB) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span>. A step that fails stops the run on that VM.</p>
+            <p class="text-sm text-slate-500">RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in the VM's <span class="font-mono">DBB\log</span> and branch folder (keeping today's and yesterday's; skipped on VMs without DBB) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span> → empty the recycle bin. A step that fails stops the run on that VM.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             <button id="detectAll" <?= $config ? '' : 'disabled' ?> class="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 disabled:opacity-60 disabled:cursor-not-allowed">Detect setup</button>
@@ -547,6 +547,7 @@ include __DIR__ . '/../header.php';
             ['backup', 'RMAN backup database plus archivelog'],
             ['switch', 'Switch logfile'],
             ['obsolete', 'RMAN delete obsolete'],
+            ['recycle', 'Empty recycle bin'],
         ];
         const esc = (s) => $('<span>').text(s == null ? '' : String(s)).html();
         const $row = (bcode) => $('.vm[data-bcode="' + bcode + '"]');
@@ -827,7 +828,7 @@ include __DIR__ . '/../header.php';
 
         $(document).on('click', '.vm-go', function() {
             const bcode = String($(this).closest('.vm').data('bcode'));
-            if (!confirm('Run RMan on ' + nameOf(bcode) + '?\n\n' + (setup[bcode].dbb ? 'Old files (before yesterday) in ' + setup[bcode].dbb + '\\' + setup[bcode].log + ' and ' + setup[bcode].dbb + '\\' + setup[bcode].folder + ' are deleted, then' : 'No DBB folder, so no cleanup; then') + ' the RMAN backup, switch logfile and delete obsolete run.')) return;
+            if (!confirm('Run RMan on ' + nameOf(bcode) + '?\n\n' + (setup[bcode].dbb ? 'Old files (before yesterday) in ' + setup[bcode].dbb + '\\' + setup[bcode].log + ' and ' + setup[bcode].dbb + '\\' + setup[bcode].folder + ' are deleted, then' : 'No DBB folder, so no cleanup; then') + ' the RMAN backup, switch logfile, delete obsolete and emptying the recycle bin run.')) return;
             queueRun([bcode]);
         });
 
@@ -835,7 +836,7 @@ include __DIR__ . '/../header.php';
             const all = $('.vm').map((_, el) => String($(el).data('bcode'))).get()
                 .filter((b) => ready(b) && (!statuses[b] || !['queued', 'running'].includes(statuses[b].state)));
             if (!all.length) return toast(false, 'No VM is ready: finish the setup (branch folder and extracts), or every VM is already busy');
-            if (!confirm('Run RMan on ' + all.length + ' VMs, one after another?\n\n(Only VMs whose setup is done.)\n\nOn each: old files (before yesterday) in E:\\DBB\\log and its branch folder are deleted, then the RMAN backup, switch logfile and delete obsolete run.')) return;
+            if (!confirm('Run RMan on ' + all.length + ' VMs, one after another?\n\n(Only VMs whose setup is done.)\n\nOn each: old files (before yesterday) in E:\\DBB\\log and its branch folder are deleted, then the RMAN backup, switch logfile, delete obsolete and emptying the recycle bin run.')) return;
             const $btn = $(this).prop('disabled', true);
             queueRun(all).always(() => $btn.prop('disabled', !CONFIGURED));
         });
