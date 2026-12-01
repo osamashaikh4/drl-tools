@@ -62,6 +62,13 @@ return [
         'color'       => 'violet',
         'icon'        => 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01',
     ],
+    'rman' => [
+        'name'        => 'RMan',
+        'description' => 'RMAN maintenance on each DB VM: clear old backup logs, check GoldenGate, back up, switch logfile, delete obsolete.',
+        'folder'      => 'rman',
+        'color'       => 'sky',
+        'icon'        => 'M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4',
+    ],
     'zk-time' => [
         'name'        => 'ZK Devices',
         'description' => 'ZKTeco attendance machines: clock sync, users, attendance log export and maintenance.',

@@ -13,3 +13,6 @@ zk-time/data/*
 !zk-time/data/.htaccess
 deleted antibiotics.lock
 deleted antibiotics.xlsx
+rman/config.php
+rman/data/*
+!rman/data/.htaccess

@@ -18,7 +18,8 @@ drl-tools/
 ├── users/             add/copy/transfer/manage users (+ its own conn.php for 254 and system account)
 ├── cards/             new card / copy cards (ICARDS + IC_HOLDERS) between branches
 ├── dengue/            dengue report: Record + Count sheets in one Excel (PhpSpreadsheet in dengue/vendor/)
-└── delete-antibiotics/ copy PIPARAMVDTL rows of lab nos to deleted antibiotics.xlsx, then delete them on the branch
+├── delete-antibiotics/ copy PIPARAMVDTL rows of lab nos to deleted antibiotics.xlsx, then delete them on the branch
+└── rman/              RMAN maintenance on each DB VM over WinRM (worker.ps1 runs detached; config.php not committed)
 ```
 
 ## Adding a new tool
