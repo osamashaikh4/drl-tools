@@ -28,14 +28,14 @@ try {
 
     $folders = @()
     $folderError = $null
-    try {
+    if ($env:RM_DDB) { try {
         $ddb   = $env:RM_DDB
         $share = '\\' + $env:RM_HOST + '\' + $ddb.Substring(0, 1) + '$'
         New-PSDrive -Name RMDDB -PSProvider FileSystem -Root $share -Credential $cred | Out-Null
         $folders = @(Get-ChildItem -LiteralPath ($share + $ddb.Substring(2)) -Force | Where-Object { $_.PSIsContainer } | ForEach-Object { $_.Name } | Sort-Object)
         Remove-PSDrive RMDDB
     }
-    catch { $folderError = $_.Exception.Message }
+    catch { $folderError = $_.Exception.Message } }
 
     [pscustomobject]@{
         ok = $true; host = $os.CSName; disks = $disks; folders = $folders; folderError = $folderError

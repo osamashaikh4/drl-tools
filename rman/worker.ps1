@@ -10,7 +10,8 @@
 # deleted at once. Progress goes to data\<bcode>.json (status, polled by the page) and data\<bcode>.log.
 #
 # Steps on each VM, stopping at the first that fails:
-#   cleanup   delete the files in E:\DBB\log and E:\DBB\<branch folder> written before yesterday
+#   cleanup   delete the files in <DBB>\<log> and <DBB>\<branch folder> written before yesterday
+#             (paths per VM from its setup; skipped on a VM that has no DBB folder)
 #   gg        ggsci "info all": the manager and the extracts chosen for the VM must be RUNNING
 #   backup    rman: backup database plus archivelog
 #   switch    sqlplus / as sysdba: alter system switch logfile
@@ -180,21 +181,22 @@ function Get-Disks($vm) {
 
 # ---- Steps (each returns its one-line note, or throws) -----------------------------------------
 
-# Files directly inside E:\DBB\log and E:\DBB\<branch folder> (chosen once per VM on the page) last
+# Files directly inside <DBB>\<log> and <DBB>\<branch folder> (the VM's setup, e.g. E:\DBB\log + Main) last
 # written before yesterday are deleted; today's and yesterday's stay. Deeper folders are not touched.
 # Done over the admin share; the dates are compared with the VM's own clock.
 function Step-Cleanup($vm) {
-    if (-not $vm.folder) { throw 'No branch folder chosen for this VM' }
-    $root = Get-Unc $vm.ip $cfg.ddbDir
-    if (-not (Test-Path -LiteralPath $root)) { throw ($cfg.ddbDir + ' does not exist on the VM') }
+    if (-not $vm.dbb) { return 'No DBB folder on this VM: nothing to clean' }
+    if (-not $vm.folder -or -not $vm.log) { throw 'Branch folder or log folder not set for this VM' }
+    $root = Get-Unc $vm.ip $vm.dbb
+    if (-not (Test-Path -LiteralPath $root)) { throw ($vm.dbb + ' does not exist on the VM') }
     $vmNow    = (Get-CimInstance -CimSession $vm.session -ClassName Win32_OperatingSystem).LocalDateTime
     $keepFrom = $vmNow.Date.AddDays(-1)
     Write-Log ('Keeping files written since ' + $keepFrom.ToString('yyyy-MM-dd') + ' 00:00 (VM time)') -Output
     $keepExt = @($cfg.keepExt)
     $total = 0; $bytes = 0; $failed = 0
-    foreach ($name in @('log', $vm.folder)) {
+    foreach ($name in @($vm.log, $vm.folder)) {
         $dir = Join-Path $root $name
-        $shown = $cfg.ddbDir.TrimEnd('') + '' + $name
+        $shown = $vm.dbb.TrimEnd('\') + '\' + $name
         if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw ($shown + ' does not exist on the VM') }
         $files = @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { -not $_.PSIsContainer })
         $old   = @($files | Where-Object { $_.LastWriteTime -lt $keepFrom -and $keepExt -notcontains $_.Extension.ToLower() })
@@ -219,7 +221,8 @@ function Step-Cleanup($vm) {
 }
 
 function Step-GoldenGate($vm) {
-    $dir = $cfg.ggsciDir.TrimEnd('\')
+    $dir = ([string]$vm.ggsci).TrimEnd('\')
+    if (-not $dir) { throw 'GoldenGate folder not set for this VM' }
     if (-not (Test-Path -LiteralPath (Get-Unc $vm.ip "$dir\ggsci.exe"))) { throw "$dir\ggsci.exe not found" }
     $r = Invoke-VmBatch $vm @("cd /d `"$dir`"", 'echo info all | ggsci.exe')
     $manager = $null
@@ -302,9 +305,12 @@ function Invoke-Vm($vmInfo) {
     $script:logFile = Join-Path $dataDir ($vmInfo.bcode + '.log')
     Retry { [IO.File]::WriteAllText($script:logFile, '', $utf8) }
     Save-Status $st
-    Write-Log ('RMan on ' + $vmInfo.bcode + ' ' + $vmInfo.name + ' (' + $vmInfo.ip + '), branch folder ' + $vmInfo.folder + ', started by ' + $cfg.by)
+    Write-Log ('RMan on ' + $vmInfo.bcode + ' ' + $vmInfo.name + ' (' + $vmInfo.ip + '), cleanup ' + $(if ($vmInfo.dbb) { $vmInfo.dbb + '\' + $vmInfo.log + ' + ' + $vmInfo.folder } else { 'skipped (no DBB)' }) + ', GoldenGate ' + $vmInfo.ggsci + ', started by ' + $cfg.by)
 
-    $vm = @{ ip = $vmInfo.ip; folder = [string]$vmInfo.folder; extracts = @($vmInfo.extracts); session = $null }
+    $vm = @{
+        ip = $vmInfo.ip; dbb = [string]$vmInfo.dbb; log = [string]$vmInfo.log; folder = [string]$vmInfo.folder
+        ggsci = [string]$vmInfo.ggsci; extracts = @($vmInfo.extracts); session = $null
+    }
     try {
         Write-Log 'Connecting (WMI and admin shares)...'
         $vm.session = New-VmSession $vm.ip
