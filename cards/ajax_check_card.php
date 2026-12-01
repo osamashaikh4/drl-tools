@@ -44,7 +44,7 @@ $result = ['bcode' => $bcode, 'connected' => true, 'found' => !empty($cards)];
 if ($cards) {
     $card    = $cards[0];
     $holders = card_query_all($bconn, "
-        SELECT h.RCODE, r.RNAME, h.ICHECODE, h.ICHENAME, h.ICHSTATUS
+        SELECT h.RCODE, r.RNAME, h.ICHECODE, h.ICHENAME, h.ICHGENDER, h.ICHSTATUS
         FROM IC_HOLDERS h
         LEFT JOIN RELATIONS r ON r.RCODE = h.RCODE
         WHERE h.ICCODE = :k

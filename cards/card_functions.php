@@ -317,3 +317,15 @@ function card_form_date($value)
     }
     return $value . ' 00:00:00';
 }
+
+// Number for the next family member: one past the highest "<ICCODE>-NN" holder code on the card.
+function card_next_holder_number($holders, $iccode)
+{
+    $max = 0;
+    foreach ($holders as $h) {
+        if (preg_match('/^' . preg_quote($iccode, '/') . '-(\d+)$/i', trim((string)$h['ICHECODE']), $m)) {
+            $max = max($max, (int)$m[1]);
+        }
+    }
+    return $max + 1;
+}

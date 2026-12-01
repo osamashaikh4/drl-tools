@@ -13,6 +13,15 @@ $actions = [
         'icon'  => 'M12 4v16m8-8H4',
     ],
     [
+        'title' => 'Add Family',
+        'tag'   => 'Existing Card',
+        'note'  => 'New family members on a card',
+        'link'  => 'add_family.php',
+        'cta'   => 'Add Members',
+        'color' => 'violet',
+        'icon'  => 'M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z',
+    ],
+    [
         'title' => 'Copy Card',
         'tag'   => 'Replication',
         'note'  => 'One branch to many branches',
@@ -47,7 +56,7 @@ $actions = [
         <div class="relative z-10 max-w-3xl">
             <h1 class="text-3xl sm:text-4xl font-extrabold tracking-tight">Cards</h1>
             <p class="mt-3 text-base sm:text-lg text-emerald-100 font-normal">
-                Create discount cards with their holders on branches, copy an existing card from one branch to many, or check which branches have a card.
+                Create discount cards with their holders on branches, add family members to an existing card, copy an existing card from one branch to many, or check which branches have a card.
             </p>
         </div>
         <div class="absolute right-0 bottom-0 opacity-15 pointer-events-none transform translate-x-10 translate-y-10">
@@ -55,7 +64,7 @@ $actions = [
         </div>
     </div>
 
-    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-8">
+    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-8">
         <?php foreach ($actions as $a): $c = $a['color']; ?>
             <a href="<?= $a['link'] ?>" class="press group bg-white rounded-3xl p-8 border border-slate-200/80 shadow-sm hover:shadow-xl hover:border-<?= $c ?>-300 transition duration-200 flex flex-col justify-between relative overflow-hidden">
                 <div class="absolute top-0 right-0 w-32 h-32 bg-<?= $c ?>-50 rounded-bl-full -mr-8 -mt-8 transition-transform group-hover:scale-110"></div>
