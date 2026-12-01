@@ -66,6 +66,23 @@ function rman_launch(array $job): array
     return ['ok' => true, 'pid' => (int) $m[2]];
 }
 
+// Branch folder under E:\DBB chosen once per VM on the page ({bcode: folder}), kept in data/folders.json.
+function rman_folders(): array
+{
+    $saved = json_decode((string) @file_get_contents(__DIR__ . '/data/folders.json'), true);
+
+    return is_array($saved) ? $saved : [];
+}
+
+// Extracts that must be RUNNING before the backup, chosen once per VM ({bcode: [EXT001, ...]}),
+// kept in data/extracts.json. Extracts not chosen (e.g. one stopped for years) are not checked.
+function rman_extracts(): array
+{
+    $saved = json_decode((string) @file_get_contents(__DIR__ . '/data/extracts.json'), true);
+
+    return is_array($saved) ? $saved : [];
+}
+
 function rman_status_file(string $bcode): string
 {
     return __DIR__ . '/data/' . $bcode . '.json';
@@ -161,7 +178,10 @@ function rman_all_statuses(): array
 // ---- JSON endpoints ------------------------------------------------------------------------------
 //   GET  ?action=status                      last/current run of every VM
 //   GET  ?action=log&bcode=..&offset=n        a VM's run log from byte n
-//   GET  ?action=disk&bcode=..                free space of the VM's drives (WinRM)
+//   GET  ?action=disk&bcode=..                free space of the VM's drives and its E:\DBB subfolders
+//   POST action=folder bcode=.. folder=..     save the VM's branch folder (empty clears it)
+//   GET  ?action=gg&bcode=..                  the VM's GoldenGate manager and extracts (ggsci info all)
+//   POST action=extracts bcode=.. extracts[]  save the extracts that must be running (none clears it)
 //   POST action=run    bcodes[]=..            queue a run on these VMs (one worker, one VM at a time)
 //   POST action=cancel [bcode=..]             cancel queued (not yet started) VMs
 $action = (string) ($_POST['action'] ?? $_GET['action'] ?? '');
@@ -219,12 +239,29 @@ if ($action !== '') {
             'RM_HOST' => $connections[$bcode],
             'RM_USER' => (string) ($config['user'] ?? ''),
             'RM_PASS' => (string) ($config['password'] ?? ''),
+            'RM_DDB'  => (string) ($config['ddb_dir'] ?? 'E:\\DBB'),
         ]);
         if (!empty($r['ok'])) {
             $want = array_map('strtoupper', (array) ($config['drives'] ?? ['C:', 'E:']));
             $r['disks'] = array_values(array_filter((array) ($r['disks'] ?? []), fn($d) => in_array(strtoupper((string) ($d['drive'] ?? '')), $want, true)));
         }
         echo json_encode($r);
+        exit();
+    }
+
+    if ($action === 'gg') {
+        $bcode = (string) ($_GET['bcode'] ?? '');
+        if (!isset($connections[$bcode])) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Unknown branch']);
+            exit();
+        }
+        echo json_encode(rman_ps_script('extracts.ps1', [
+            'RM_HOST'  => $connections[$bcode],
+            'RM_USER'  => (string) ($config['user'] ?? ''),
+            'RM_PASS'  => (string) ($config['password'] ?? ''),
+            'RM_GGSCI' => (string) ($config['ggsci_dir'] ?? 'E:\\goldengate'),
+        ]));
         exit();
     }
 
@@ -238,6 +275,51 @@ if ($action !== '') {
     $lock = fopen($dataDir . '/queue.lock', 'c');
     flock($lock, LOCK_EX);
     $statuses = rman_all_statuses();
+
+    if ($action === 'folder') {
+        $bcode  = (string) ($_POST['bcode'] ?? '');
+        $folder = trim((string) ($_POST['folder'] ?? ''));
+        if (!isset($connections[$bcode]) || ($folder !== '' && (!preg_match('/^[^\\\\\/:*?"<>|]{1,100}$/', $folder) || trim($folder, '.') === '' || strcasecmp($folder, 'log') === 0))) {
+            flock($lock, LOCK_UN);
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Invalid branch or folder']);
+            exit();
+        }
+        $folders = rman_folders();
+        if ($folder === '') {
+            unset($folders[$bcode]);
+        } else {
+            $folders[$bcode] = $folder;
+        }
+        ksort($folders);
+        file_put_contents($dataDir . '/folders.json', json_encode($folders, JSON_PRETTY_PRINT));
+        flock($lock, LOCK_UN);
+        echo json_encode(['ok' => true, 'folder' => $folder]);
+        exit();
+    }
+
+    if ($action === 'extracts') {
+        $bcode = (string) ($_POST['bcode'] ?? '');
+        $names = array_values(array_unique(array_map(fn($n) => strtoupper(trim((string) $n)), (array) ($_POST['extracts'] ?? []))));
+        $bad   = array_filter($names, fn($n) => !preg_match('/^[A-Z0-9_$#]{1,30}$/', $n));
+        if (!isset($connections[$bcode]) || $bad) {
+            flock($lock, LOCK_UN);
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Invalid branch or extract name']);
+            exit();
+        }
+        $all = rman_extracts();
+        if ($names) {
+            $all[$bcode] = $names;
+        } else {
+            unset($all[$bcode]);
+        }
+        ksort($all);
+        file_put_contents($dataDir . '/extracts.json', json_encode($all, JSON_PRETTY_PRINT));
+        flock($lock, LOCK_UN);
+        echo json_encode(['ok' => true, 'extracts' => $names]);
+        exit();
+    }
 
     if ($action === 'cancel') {
         $only      = (string) ($_POST['bcode'] ?? '');
@@ -260,8 +342,11 @@ if ($action !== '') {
         require_once __DIR__ . '/../cards/card_functions.php';
         $names = card_branches_list($conn, $connections);
 
-        $vms     = [];
-        $skipped = [];
+        $folders  = rman_folders();
+        $extracts = rman_extracts();
+        $vms      = [];
+        $skipped  = [];
+        $noFolder = [];
         foreach (array_unique(array_map('strval', (array) ($_POST['bcodes'] ?? []))) as $bcode) {
             if (!isset($connections[$bcode])) {
                 continue;
@@ -270,11 +355,17 @@ if ($action !== '') {
                 $skipped[] = $bcode;
                 continue;
             }
-            $vms[] = ['bcode' => $bcode, 'name' => $names[$bcode] ?? ('Branch ' . $bcode), 'ip' => $connections[$bcode]];
+            // Without its branch folder the cleanup would not know what to clear, and without its
+            // extracts the GoldenGate check would not know what has to run.
+            if (($folders[$bcode] ?? '') === '' || empty($extracts[$bcode])) {
+                $noFolder[] = $bcode;
+                continue;
+            }
+            $vms[] = ['bcode' => $bcode, 'name' => $names[$bcode] ?? ('Branch ' . $bcode), 'ip' => $connections[$bcode], 'folder' => $folders[$bcode], 'extracts' => array_values($extracts[$bcode])];
         }
         if (!$vms) {
             flock($lock, LOCK_UN);
-            echo json_encode(['ok' => false, 'error' => $skipped ? 'Already queued or running' : 'No branch selected']);
+            echo json_encode(['ok' => false, 'error' => $noFolder ? 'Choose the branch folder and extracts first' : ($skipped ? 'Already queued or running' : 'No branch selected')]);
             exit();
         }
 
@@ -294,7 +385,7 @@ if ($action !== '') {
             'user'     => (string) ($config['user'] ?? ''),
             'password' => (string) ($config['password'] ?? ''),
             'ggsciDir' => (string) ($config['ggsci_dir'] ?? 'E:\\goldengate'),
-            'ddbDir'   => (string) ($config['ddb_dir'] ?? 'E:\\ddb'),
+            'ddbDir'   => (string) ($config['ddb_dir'] ?? 'E:\\DBB'),
             'keepExt'  => array_values(array_map('strtolower', (array) ($config['keep_ext'] ?? ['.dbf', '.ctl', '.ora']))),
             'drives'   => array_values((array) ($config['drives'] ?? ['C:', 'E:'])),
             'dataDir'  => str_replace('/', '\\', $dataDir),
@@ -316,7 +407,7 @@ if ($action !== '') {
         }
         flock($lock, LOCK_UN);
         echo json_encode($r['ok']
-            ? ['ok' => true, 'queued' => array_column($vms, 'bcode'), 'skipped' => $skipped]
+            ? ['ok' => true, 'queued' => array_column($vms, 'bcode'), 'skipped' => $skipped, 'noFolder' => $noFolder]
             : ['ok' => false, 'error' => $r['error']]);
         exit();
     }
@@ -334,6 +425,9 @@ require_once __DIR__ . '/../conn.php';
 require_once __DIR__ . '/../cards/card_functions.php';
 
 $branches = card_branches_list($conn, $connections);
+$folders  = rman_folders();
+$extracts = rman_extracts();
+$ddbDir   = (string) ($config['ddb_dir'] ?? 'E:\\DBB');
 $vms      = [];
 foreach ($branches as $bcode => $bname) {
     $vms[] = ['bcode' => (string) $bcode, 'name' => $bname, 'ip' => $connections[$bcode]];
@@ -346,7 +440,7 @@ include __DIR__ . '/../header.php';
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div class="max-w-3xl">
             <h1 class="text-2xl font-bold text-slate-900">RMan</h1>
-            <p class="text-sm text-slate-500">RMAN maintenance on each branch DB VM, over WinRM: delete old files in <span class="font-mono"><?= htmlspecialchars($config['ddb_dir'] ?? 'E:\\ddb') ?></span> (keeping today's and yesterday's) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span>. A step that fails stops the run on that VM.</p>
+            <p class="text-sm text-slate-500">RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in <span class="font-mono"><?= htmlspecialchars($ddbDir) ?>\log</span> and the VM's branch folder (keeping today's and yesterday's) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span>. A step that fails stops the run on that VM.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             <button id="refreshDisks" <?= $config ? '' : 'disabled' ?> class="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 disabled:opacity-60 disabled:cursor-not-allowed">Refresh space</button>
@@ -359,8 +453,7 @@ include __DIR__ . '/../header.php';
         <div class="p-5 mb-6 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-900 space-y-2">
             <p class="font-semibold">RMan is not set up yet.</p>
             <p>Copy <span class="font-mono">rman/config.example.php</span> to <span class="font-mono">rman/config.php</span> and fill in the admin account of the DB VMs.</p>
-            <p>The DB VMs need WinRM on (<span class="font-mono">winrm quickconfig</span>), and this server must trust them by IP, once, as administrator:
-                <span class="font-mono">Set-Item WSMan:\localhost\Client\TrustedHosts -Value '172.16.*,10.1.52.*,10.141.70.*' -Force</span></p>
+            <p>The VMs are reached with WMI (DCOM, port 135) and their admin shares (C$, E$), so nothing has to be installed on them.</p>
         </div>
     <?php endif; ?>
 
@@ -389,6 +482,7 @@ include __DIR__ . '/../header.php';
                 <tr class="border-b border-slate-100">
                     <th class="px-4 py-3 text-left">Branch</th>
                     <th class="px-3 py-3 text-left min-w-[11rem]">Drives</th>
+                    <th class="px-3 py-3 text-left min-w-[11rem]">Setup (once)</th>
                     <th class="px-3 py-3 text-left min-w-[16rem]">Last run</th>
                     <th class="px-4 py-3 text-right"></th>
                 </tr>
@@ -401,6 +495,20 @@ include __DIR__ . '/../header.php';
                             <div class="text-xs font-mono text-slate-500"><?= htmlspecialchars($vm['ip']) ?><span class="vm-host"></span></div>
                         </td>
                         <td class="px-3 py-3 vm-disks text-xs text-slate-400">—</td>
+                        <td class="px-3 py-3 vm-folder text-xs">
+                            <div class="font-mono text-slate-400 mb-1"><?= htmlspecialchars($ddbDir) ?>\</div>
+                            <select class="vm-folder-select w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs" <?= $config ? '' : 'disabled' ?>>
+                                <?php if (($folders[$vm['bcode']] ?? '') !== ''): ?>
+                                    <option value="<?= htmlspecialchars($folders[$vm['bcode']]) ?>" selected><?= htmlspecialchars($folders[$vm['bcode']]) ?></option>
+                                <?php else: ?>
+                                    <option value="" selected>Choose…</option>
+                                <?php endif; ?>
+                            </select>
+                            <div class="mt-2 flex items-center justify-between gap-2">
+                                <span class="vm-extracts font-mono text-slate-600 truncate"></span>
+                                <button type="button" class="vm-gg shrink-0 font-semibold text-sky-700 hover:text-sky-500" <?= $config ? '' : 'disabled' ?>>Extracts ▾</button>
+                            </div>
+                        </td>
                         <td class="px-3 py-3 vm-run text-xs text-slate-400">Never run</td>
                         <td class="px-4 py-3 text-right whitespace-nowrap">
                             <button type="button" class="vm-log text-xs font-semibold text-slate-600 hover:text-slate-900 mr-3" aria-expanded="false">Log ▾</button>
@@ -417,6 +525,8 @@ include __DIR__ . '/../header.php';
     $(function() {
         const SPINNER = '<span class="spinner" aria-hidden="true"></span>';
         const CONFIGURED = <?= $config ? 'true' : 'false' ?>;
+        const folders = <?= json_encode((object) $folders) ?>; // bcode -> chosen branch folder
+        const extracts = <?= json_encode((object) $extracts) ?>; // bcode -> extracts that must be running
         const STEPS = [
             ['cleanup', 'Delete old backup logs'],
             ['gg', 'GoldenGate manager and extract running'],
@@ -456,6 +566,7 @@ include __DIR__ . '/../header.php';
                     if (r.ok) {
                         $row(bcode).find('.vm-host').text(r.host ? ' · ' + r.host : '');
                         $cell.removeClass('text-slate-400').html(diskHtml(r.disks));
+                        fillFolders(bcode, r.folders || [], r.folderError);
                     } else {
                         $cell.html('<span class="text-red-700 break-words" title="' + esc(r.error) + '">Not reachable</span> <button type="button" class="vm-why underline text-slate-500">why?</button>').data('error', r.error);
                     }
@@ -464,8 +575,90 @@ include __DIR__ . '/../header.php';
                 .always(updateSummary);
         }
 
+        // ---- Branch folder (chosen once per VM, saved on the server) ---------------------------
+        function fillFolders(bcode, list, error) {
+            const $sel = $row(bcode).find('.vm-folder-select');
+            const saved = folders[bcode] || '';
+            const names = list.filter((f) => f.toLowerCase() !== 'log');
+            if (saved && !names.includes(saved)) names.unshift(saved);
+            $sel.html((saved ? '' : '<option value="">Choose…</option>') + names.map((f) => `<option value="${esc(f)}"${f === saved ? ' selected' : ''}>${esc(f)}${f === saved && !list.includes(f) ? ' (missing)' : ''}</option>`).join('') + (saved ? '<option value="">— clear —</option>' : ''));
+            $row(bcode).find('.vm-folder-error').remove();
+            if (error) $sel.after('<div class="vm-folder-error mt-1 text-red-700 break-words">' + esc(error) + '</div>');
+            updateRunButton(bcode);
+        }
+
+        const ready = (bcode) => !!folders[bcode] && !!(extracts[bcode] || []).length;
+
+        function updateRunButton(bcode) {
+            const st = statuses[bcode];
+            const active = st && (st.state === 'queued' || st.state === 'running');
+            const list = extracts[bcode] || [];
+            $row(bcode).find('.vm-extracts').html(list.length ? esc(list.join(', ')) : '<span class="font-sans text-amber-700">No extracts chosen</span>');
+            $row(bcode).find('.vm-go').prop('disabled', !CONFIGURED || active || !ready(bcode))
+                .text(active ? (st.state === 'queued' ? 'Queued' : 'Running') : 'Run')
+                .attr('title', ready(bcode) ? '' : 'Choose the branch folder and extracts first');
+        }
+
+        // Extract picker: reads "info all" from the VM, ticks the saved ones (or the running ones the first time).
+        $(document).on('click', '.vm-gg', function() {
+            const $btn = $(this), $r = $btn.closest('.vm'), bcode = String($r.data('bcode'));
+            const $open = $r.nextUntil('.vm', '.vm-gg-row');
+            if ($open.length) { $open.remove(); $btn.text('Extracts ▾'); return; }
+            $btn.text('Hide ▴');
+            const $cell = $('<td colspan="5" class="px-4 pb-4"></td>').html('<div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-500">' + SPINNER + ' Reading ggsci info all on the VM…</div>');
+            $('<tr class="vm-gg-row"></tr>').attr('data-bcode', bcode).append($cell).insertAfter($r);
+            $.ajax({ url: 'index.php', data: { action: 'gg', bcode }, dataType: 'json', timeout: 90000 })
+                .done((g) => {
+                    if (!g.ok) return $cell.find('div').html('<span class="text-red-700 break-words">' + esc(g.error) + '</span>');
+                    const saved = extracts[bcode] || [];
+                    const items = (g.extracts || []).map((x) => {
+                        const on = saved.length ? saved.includes(x.name) : x.status === 'RUNNING';
+                        const tone = x.status === 'RUNNING' ? 'text-emerald-700' : 'text-red-700';
+                        return `<label class="flex items-center gap-2 py-1"><input type="checkbox" class="gg-x" value="${esc(x.name)}"${on ? ' checked' : ''}>
+                            <span class="font-mono font-semibold text-slate-800">${esc(x.name)}</span><span class="${tone}">${esc(x.status)}</span>
+                            <span class="text-slate-400">last checkpoint ${esc(x.sinceCheckpoint || '?')} ago</span></label>`;
+                    }).join('');
+                    const missing = saved.filter((n) => !(g.extracts || []).some((x) => x.name === n));
+                    $cell.find('div').removeClass('text-slate-500').html(`
+                        <div class="mb-2 text-slate-700">Manager: <span class="font-semibold ${g.manager === 'RUNNING' ? 'text-emerald-700' : 'text-red-700'}">${esc(g.manager)}</span>. Tick the extracts that must be RUNNING before the backup; unticked ones are not checked.</div>
+                        ${items || '<p class="text-red-700">No extracts in info all.</p>'}
+                        ${missing.length ? '<p class="mt-1 text-amber-700">Saved but no longer in info all: ' + esc(missing.join(', ')) + '</p>' : ''}
+                        <button type="button" class="gg-save mt-3 px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 font-semibold text-white">Save</button>`);
+                })
+                .fail(() => $cell.find('div').html('<span class="text-red-700">Could not read GoldenGate on the VM</span>'));
+        });
+
+        $(document).on('click', '.gg-save', function() {
+            const $panel = $(this).closest('.vm-gg-row'), bcode = String($panel.attr('data-bcode'));
+            const chosen = $panel.find('.gg-x:checked').map((_, el) => el.value).get();
+            $.post('index.php', { action: 'extracts', bcode, extracts: chosen }, null, 'json')
+                .done((r) => {
+                    if (!r.ok) return toast(false, esc(r.error));
+                    if (r.extracts.length) extracts[bcode] = r.extracts; else delete extracts[bcode];
+                    toast(true, esc(nameOf(bcode)) + ': ' + (r.extracts.length ? 'extracts ' + esc(r.extracts.join(', ')) + ' saved' : 'extracts cleared'));
+                    $panel.remove();
+                    $row(bcode).find('.vm-gg').text('Extracts ▾');
+                    updateRunButton(bcode);
+                })
+                .fail(() => toast(false, 'Could not save the extracts'));
+        });
+
+        $(document).on('change', '.vm-folder-select', function() {
+            const $sel = $(this), bcode = String($sel.closest('.vm').data('bcode')), folder = $sel.val();
+            const before = folders[bcode] || '';
+            $.post('index.php', { action: 'folder', bcode, folder }, null, 'json')
+                .done((r) => {
+                    if (!r.ok) { $sel.val(before); return toast(false, esc(r.error)); }
+                    if (folder) folders[bcode] = folder; else delete folders[bcode];
+                    toast(true, esc(nameOf(bcode)) + ': ' + (folder ? 'branch folder ' + esc(folder) + ' saved' : 'branch folder cleared'));
+                    if (!folder) $sel.find('option[value=""]').first().text('Choose…');
+                    updateRunButton(bcode);
+                })
+                .fail(() => { $sel.val(before); toast(false, 'Could not save the folder'); });
+        });
+
         $(document).on('click', '.vm-why', function() {
-            iziToast.error({ title: 'WinRM', message: esc($(this).closest('.vm-disks').data('error')), position: 'topRight', timeout: 15000 });
+            iziToast.error({ title: 'Connection', message: esc($(this).closest('.vm-disks').data('error')), position: 'topRight', timeout: 15000 });
         });
 
         // Six at a time (the browser's limit per server anyway), so the first rows fill in first.
@@ -535,11 +728,11 @@ include __DIR__ . '/../header.php';
                 if (!$r.length) return;
                 $r.find('.vm-run').removeClass('text-slate-400').html(runHtml(st));
                 const active = st.state === 'queued' || st.state === 'running';
-                $r.find('.vm-go').prop('disabled', !CONFIGURED || active).text(active ? (st.state === 'queued' ? 'Queued' : 'Running') : 'Run');
                 // A run that just finished freed space: read it again.
                 if (prev && (prev.state === 'running') && !active) checkDisk(bcode);
             });
             statuses = next;
+            $('.vm').each((_, el) => updateRunButton(String($(el).data('bcode'))));
             updateSummary();
         }
 
@@ -562,7 +755,7 @@ include __DIR__ . '/../header.php';
         function queueRun(bcodes) {
             return $.ajax({ url: 'index.php', method: 'POST', data: { action: 'run', bcodes }, dataType: 'json', traditional: false })
                 .done((r) => {
-                    if (r.ok) toast(true, r.queued.length === 1 ? 'Started on ' + esc(nameOf(r.queued[0])) : r.queued.length + ' VMs queued, one at a time' + (r.skipped.length ? ' (' + r.skipped.length + ' already busy)' : ''));
+                    if (r.ok) toast(true, r.queued.length === 1 ? 'Started on ' + esc(nameOf(r.queued[0])) : r.queued.length + ' VMs queued, one at a time' + (r.skipped.length ? ' (' + r.skipped.length + ' already busy)' : '') + (r.noFolder && r.noFolder.length ? ' · ' + r.noFolder.length + ' skipped: setup not done' : ''));
                     else toast(false, esc(r.error));
                 })
                 .fail(() => toast(false, 'Could not start the run'))
@@ -571,15 +764,15 @@ include __DIR__ . '/../header.php';
 
         $(document).on('click', '.vm-go', function() {
             const bcode = String($(this).closest('.vm').data('bcode'));
-            if (!confirm('Run RMan on ' + nameOf(bcode) + '?\n\nOld files in the E:\\ddb subfolders (before yesterday) are deleted, then the RMAN backup, switch logfile and delete obsolete run.')) return;
+            if (!confirm('Run RMan on ' + nameOf(bcode) + '?\n\nOld files (before yesterday) in E:\\DBB\\log and E:\\DBB\\' + folders[bcode] + ' are deleted, then the RMAN backup, switch logfile and delete obsolete run.')) return;
             queueRun([bcode]);
         });
 
         $('#runAll').on('click', function() {
             const all = $('.vm').map((_, el) => String($(el).data('bcode'))).get()
-                .filter((b) => !statuses[b] || !['queued', 'running'].includes(statuses[b].state));
-            if (!all.length) return toast(false, 'Every VM is already queued or running');
-            if (!confirm('Run RMan on ' + all.length + ' VMs, one after another?\n\nOn each: old files in the E:\\ddb subfolders are deleted, then the RMAN backup, switch logfile and delete obsolete run.')) return;
+                .filter((b) => ready(b) && (!statuses[b] || !['queued', 'running'].includes(statuses[b].state)));
+            if (!all.length) return toast(false, 'No VM is ready: finish the setup (branch folder and extracts), or every VM is already busy');
+            if (!confirm('Run RMan on ' + all.length + ' VMs, one after another?\n\n(Only VMs whose setup is done.)\n\nOn each: old files (before yesterday) in E:\\DBB\\log and its branch folder are deleted, then the RMAN backup, switch logfile and delete obsolete run.')) return;
             const $btn = $(this).prop('disabled', true);
             queueRun(all).always(() => $btn.prop('disabled', !CONFIGURED));
         });
@@ -620,13 +813,13 @@ include __DIR__ . '/../header.php';
             if (logs[bcode]) {
                 clearTimeout(logs[bcode].timer);
                 delete logs[bcode];
-                $r.next('.vm-log-row').remove();
+                $r.nextUntil('.vm', '.vm-log-row').remove();
                 $btn.attr('aria-expanded', 'false').text('Log ▾');
                 return;
             }
             $btn.attr('aria-expanded', 'true').text('Hide ▴');
             const $pre = $('<pre class="max-h-96 overflow-auto rounded-lg bg-slate-900 text-slate-100 text-xs leading-relaxed p-4 whitespace-pre-wrap break-words"></pre>');
-            $('<tr class="vm-log-row"></tr>').append($('<td colspan="4" class="px-4 pb-4"></td>').append($pre)).insertAfter($r);
+            $('<tr class="vm-log-row"></tr>').append($('<td colspan="5" class="px-4 pb-4"></td>').append($pre)).insertAfter($r);
             logs[bcode] = { offset: 0, timer: null };
             readLog(bcode, $pre);
         });

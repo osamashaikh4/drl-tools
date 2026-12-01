@@ -1,13 +1,17 @@
-# RMan worker: runs the maintenance steps on one or more DB VMs over WinRM, one VM after another.
+# RMan worker: runs the maintenance steps on one or more DB VMs, one VM after another.
 #
-# index.php starts it detached (through Win32_Process.Create, so it outlives the web request and the
-# IIS worker process) with -Job <file>: a JSON job in the temp folder. The job holds the password, so
-# it is read and deleted at once. Progress goes to data\<bcode>.json (status, polled by the page) and
-# data\<bcode>.log (everything rman, sqlplus and ggsci printed).
+# The DB VMs (Windows Server 2008 R2) are reached without WinRM: programs are started with WMI over
+# DCOM (Win32_Process.Create) and files are read and written over the admin shares (\\ip\C$, \\ip\E$).
+# rman, sqlplus and ggsci run from a small .cmd file in C:\Windows\Temp on the VM, writing their
+# output to a file there, which is followed live from here.
+#
+# index.php starts this worker detached (through Win32_Process.Create, so it outlives the web request)
+# with -Job <file>: a JSON job in the temp folder. The job holds the password, so it is read and
+# deleted at once. Progress goes to data\<bcode>.json (status, polled by the page) and data\<bcode>.log.
 #
 # Steps on each VM, stopping at the first that fails:
-#   cleanup   delete the files in every subfolder of E:\ddb older than yesterday
-#   gg        ggsci "info all": the manager and every extract must be RUNNING
+#   cleanup   delete the files in E:\DBB\log and E:\DBB\<branch folder> written before yesterday
+#   gg        ggsci "info all": the manager and the extracts chosen for the VM must be RUNNING
 #   backup    rman: backup database plus archivelog
 #   switch    sqlplus / as sysdba: alter system switch logfile
 #   obsolete  rman: delete obsolete (answered Y)
@@ -22,6 +26,7 @@ Remove-Item -LiteralPath $Job -Force -ErrorAction SilentlyContinue
 $dataDir = $cfg.dataDir
 $cred    = New-Object System.Management.Automation.PSCredential($cfg.user, (ConvertTo-SecureString $cfg.password -AsPlainText -Force))
 $script:logFile = $null
+$REMOTE_TEMP = 'C:\Windows\Temp'
 
 $STEPS = [ordered]@{
     cleanup  = 'Delete old backup logs'
@@ -62,93 +67,161 @@ function Save-Status($st) {
     Retry { Move-Item -LiteralPath $tmp -Destination $file -Force }
 }
 
-# Runs a script block on the VM, logging every line it prints. Lines "__EXIT__<n>" and "__NOTE__<text>"
-# are markers, not output: the exit code of the native program and a one-line summary of the step.
-function Invoke-OnVm($session, [scriptblock]$block, [object[]]$arguments) {
-    $r = @{ lines = New-Object System.Collections.Generic.List[string]; exit = $null; note = $null }
-    Invoke-Command -Session $session -ScriptBlock $block -ArgumentList $arguments | ForEach-Object {
-        $line = [string]$_
-        if ($line -match '^__EXIT__(-?\d+)\s*$') { $r.exit = [int]$Matches[1] }
-        elseif ($line -match '^__NOTE__(.*)$') { $r.note = $Matches[1] }
-        else { $r.lines.Add($line); Write-Log $line -Output }
+# ---- Reaching a VM --------------------------------------------------------------------------------
+
+# \\ip\X$\rest for a local path X:\rest on the VM. The share is connected with the admin account once.
+$script:shares = @{}
+function Get-Unc([string]$ip, [string]$path) {
+    $letter = $path.Substring(0, 1).ToUpper()
+    $root   = '\\' + $ip + '\' + $letter + '$'
+    if (-not $script:shares[$root]) {
+        $name = 'RM' + $letter + $PID
+        New-PSDrive -Name $name -PSProvider FileSystem -Root $root -Credential $cred -Scope Script | Out-Null
+        $script:shares[$root] = $name
     }
-    return $r
+    return $root + $path.Substring(2)
 }
 
-# ---- What runs on the VM (kept PowerShell 2 compatible) ----------------------------------------
-
-$DISKS = {
-    Get-WmiObject Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { $_.DeviceID + '|' + $_.Size + '|' + $_.FreeSpace }
+function Close-Shares {
+    foreach ($name in @($script:shares.Values)) { Remove-PSDrive -Name $name -Scope Script -Force -ErrorAction SilentlyContinue }
+    $script:shares = @{}
 }
 
-# Files directly inside each subfolder of $root (log, the branch folder, ...) last written before
-# yesterday are deleted; today's and yesterday's stay. Deeper folders are not touched.
-$CLEANUP = {
-    param($root, $keepExt)
-    $ErrorActionPreference = 'Stop'
-    if (-not (Test-Path -LiteralPath $root)) { throw "$root does not exist" }
-    $keepFrom = (Get-Date).Date.AddDays(-1)
-    'Keeping files written since ' + $keepFrom.ToString('yyyy-MM-dd') + ' 00:00'
-    $total = 0; $bytes = 0; $failed = 0
-    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Force | Where-Object { $_.PSIsContainer })) {
-        $files = @(Get-ChildItem -LiteralPath $dir.FullName -Force | Where-Object { -not $_.PSIsContainer })
-        $old   = @($files | Where-Object { $_.LastWriteTime -lt $keepFrom -and $keepExt -notcontains $_.Extension.ToLower() })
-        $n = 0; $b = 0
-        foreach ($f in $old) {
-            try {
-                Remove-Item -LiteralPath $f.FullName -Force
-                $n++; $b += $f.Length
-                '  deleted ' + $f.Name + '  (' + $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm') + ', ' + ('{0:N1}' -f ($f.Length / 1MB)) + ' MB)'
-            }
-            catch {
-                $failed++
-                '  could not delete ' + $f.Name + ': ' + $_.Exception.Message
+function New-VmSession([string]$ip) {
+    New-CimSession -ComputerName $ip -Credential $cred -SessionOption (New-CimSessionOption -Protocol Dcom) -OperationTimeoutSec 60
+}
+
+# Whether a process still runs on the VM; a lost DCOM connection is opened again (up to 10 times in a row).
+function Test-VmProcess($vm, [int]$processId) {
+    for ($i = 0; ; $i++) {
+        try {
+            return [bool](Get-CimInstance -CimSession $vm.session -ClassName Win32_Process -Filter "ProcessId=$processId")
+        }
+        catch {
+            if ($i -ge 10) { throw ('Lost the connection to the VM: ' + $_.Exception.Message) }
+            Start-Sleep -Seconds 15
+            try { Remove-CimSession $vm.session -ErrorAction SilentlyContinue; $vm.session = New-VmSession $vm.ip } catch { }
+        }
+    }
+}
+
+# Runs batch lines on the VM (as a .cmd file, so %ERRORLEVEL% is read after each program finishes),
+# logging the output as it is written, until the program ends. Extra files (an rman cmdfile, a sql
+# script) are written next to it first. Returns @{ lines; exit }.
+function Invoke-VmBatch($vm, [string[]]$batch, [hashtable]$files = @{}) {
+    $id   = 'drl-rman-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $cmd  = "$REMOTE_TEMP\$id.cmd"
+    $out  = "$REMOTE_TEMP\$id.out"
+    $made = @()
+    try {
+        foreach ($name in $files.Keys) {
+            $path = "$REMOTE_TEMP\$id-$name"
+            [IO.File]::WriteAllText((Get-Unc $vm.ip $path), ($files[$name] -replace '\{dir\}', $REMOTE_TEMP -replace '\{id\}', $id), [Text.Encoding]::ASCII)
+            $made += $path
+        }
+        $text = "@echo off`r`n" + (($batch | ForEach-Object { $_ -replace '\{dir\}', $REMOTE_TEMP -replace '\{id\}', $id }) -join "`r`n") + "`r`necho __EXIT__%ERRORLEVEL%`r`n"
+        [IO.File]::WriteAllText((Get-Unc $vm.ip $cmd), $text, [Text.Encoding]::ASCII)
+        $made += $cmd, $out
+
+        $p = Invoke-CimMethod -CimSession $vm.session -ClassName Win32_Process -MethodName Create -Arguments @{
+            # No quotes: cmd /c would strip them in pairs and break the redirect (C:\Windows\Temp has no spaces).
+            CommandLine = 'cmd.exe /c ' + $cmd + ' > ' + $out + ' 2>&1'; CurrentDirectory = $REMOTE_TEMP
+        }
+        if ($p.ReturnValue -ne 0) { throw ('Could not start the command on the VM (Win32_Process.Create returned ' + $p.ReturnValue + ')') }
+
+        $r = @{ lines = New-Object System.Collections.Generic.List[string]; exit = $null }
+        $outUnc  = Get-Unc $vm.ip $out
+        $offset  = 0
+        $partial = ''
+        # Dot-sourced below, so it updates $offset and $partial of this function directly.
+        $read = {
+            if (Test-Path -LiteralPath $outUnc) {
+                $fs = New-Object IO.FileStream($outUnc, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+                try {
+                    if ($fs.Length -gt $offset) {
+                        [void]$fs.Seek($offset, [IO.SeekOrigin]::Begin)
+                        $buf = New-Object byte[] ($fs.Length - $offset)
+                        $n = $fs.Read($buf, 0, $buf.Length)
+                        $offset += $n
+                        $parts = ($partial + [Text.Encoding]::Default.GetString($buf, 0, $n)) -split "`r?`n"
+                        $partial = $parts[-1]
+                        if ($parts.Count -gt 1) {
+                            foreach ($line in $parts[0..($parts.Count - 2)]) {
+                                if ($line -match '^__EXIT__(-?\d+)\s*$') { $r.exit = [int]$Matches[1] }
+                                else { $r.lines.Add($line); Write-Log $line -Output }
+                            }
+                        }
+                    }
+                }
+                finally { $fs.Dispose() }
             }
         }
-        $dir.FullName + ': ' + $n + ' deleted (' + ('{0:N1}' -f ($b / 1MB)) + ' MB), ' + ($files.Count - $n) + ' kept'
-        $total += $n; $bytes += $b
+        while (Test-VmProcess $vm $p.ProcessId) {
+            . $read
+            Start-Sleep -Seconds 3
+        }
+        . $read
+        if ($partial) {
+            if ($partial -match '^__EXIT__(-?\d+)\s*$') { $r.exit = [int]$Matches[1] } else { $r.lines.Add($partial); Write-Log $partial -Output }
+        }
+        return $r
     }
-    $note = '' + $total + ' file(s) deleted, ' + ('{0:N1}' -f ($bytes / 1GB)) + ' GB freed'
-    if ($failed) { $note += ', ' + $failed + ' could not be deleted' }
-    '__NOTE__' + $note
-}
-
-$GGSCI = {
-    param($dir)
-    $exe = Join-Path $dir 'ggsci.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { throw "$exe not found" }
-    Set-Location -LiteralPath $dir
-    'info all' | & $exe 2>&1 | ForEach-Object { [string]$_ }
-    '__EXIT__' + $LASTEXITCODE
-}
-
-# rman target / with the commands in a temporary cmdfile; the output streams back line by line.
-$RMAN = {
-    param($commands)
-    $file = Join-Path $env:TEMP ('drl-rman-' + [guid]::NewGuid().ToString() + '.rcv')
-    [IO.File]::WriteAllText($file, $commands)
-    try {
-        & rman target / "cmdfile='$file'" 2>&1 | ForEach-Object { [string]$_ }
-        '__EXIT__' + $LASTEXITCODE
+    finally {
+        foreach ($path in $made) { try { [IO.File]::Delete((Get-Unc $vm.ip $path)) } catch { } }
     }
-    finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
 }
 
-$SQLPLUS = {
-    param($sql)
-    $sql | & sqlplus -S -L '/ as sysdba' 2>&1 | ForEach-Object { [string]$_ }
-    '__EXIT__' + $LASTEXITCODE
+function Get-Disks($vm) {
+    $want = @($cfg.drives | ForEach-Object { ([string]$_).ToUpper() })
+    @(Get-CimInstance -CimSession $vm.session -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+            if (-not $want.Count -or $want -contains $_.DeviceID.ToUpper()) { [ordered]@{ drive = $_.DeviceID; size = [double]$_.Size; free = [double]$_.FreeSpace } }
+        })
 }
 
 # ---- Steps (each returns its one-line note, or throws) -----------------------------------------
 
-function Step-Cleanup($session) {
-    $r = Invoke-OnVm $session $CLEANUP @($cfg.ddbDir, @($cfg.keepExt))
-    return $r.note
+# Files directly inside E:\DBB\log and E:\DBB\<branch folder> (chosen once per VM on the page) last
+# written before yesterday are deleted; today's and yesterday's stay. Deeper folders are not touched.
+# Done over the admin share; the dates are compared with the VM's own clock.
+function Step-Cleanup($vm) {
+    if (-not $vm.folder) { throw 'No branch folder chosen for this VM' }
+    $root = Get-Unc $vm.ip $cfg.ddbDir
+    if (-not (Test-Path -LiteralPath $root)) { throw ($cfg.ddbDir + ' does not exist on the VM') }
+    $vmNow    = (Get-CimInstance -CimSession $vm.session -ClassName Win32_OperatingSystem).LocalDateTime
+    $keepFrom = $vmNow.Date.AddDays(-1)
+    Write-Log ('Keeping files written since ' + $keepFrom.ToString('yyyy-MM-dd') + ' 00:00 (VM time)') -Output
+    $keepExt = @($cfg.keepExt)
+    $total = 0; $bytes = 0; $failed = 0
+    foreach ($name in @('log', $vm.folder)) {
+        $dir = Join-Path $root $name
+        $shown = $cfg.ddbDir.TrimEnd('') + '' + $name
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw ($shown + ' does not exist on the VM') }
+        $files = @(Get-ChildItem -LiteralPath $dir -Force | Where-Object { -not $_.PSIsContainer })
+        $old   = @($files | Where-Object { $_.LastWriteTime -lt $keepFrom -and $keepExt -notcontains $_.Extension.ToLower() })
+        $n = 0; $b = 0
+        foreach ($f in $old) {
+            try {
+                [IO.File]::Delete($f.FullName)
+                $n++; $b += $f.Length
+                Write-Log ('  deleted ' + $f.Name + '  (' + $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm') + ', ' + ('{0:N1}' -f ($f.Length / 1MB)) + ' MB)') -Output
+            }
+            catch {
+                $failed++
+                Write-Log ('  could not delete ' + $f.Name + ': ' + $_.Exception.Message) -Output
+            }
+        }
+        Write-Log ($shown + ': ' + $n + ' deleted (' + ('{0:N1}' -f ($b / 1MB)) + ' MB), ' + ($files.Count - $n) + ' kept') -Output
+        $total += $n; $bytes += $b
+    }
+    $note = '' + $total + ' file(s) deleted, ' + ('{0:N1}' -f ($bytes / 1GB)) + ' GB freed'
+    if ($failed) { $note += ', ' + $failed + ' could not be deleted' }
+    return $note
 }
 
-function Step-GoldenGate($session) {
-    $r = Invoke-OnVm $session $GGSCI @($cfg.ggsciDir)
+function Step-GoldenGate($vm) {
+    $dir = $cfg.ggsciDir.TrimEnd('\')
+    if (-not (Test-Path -LiteralPath (Get-Unc $vm.ip "$dir\ggsci.exe"))) { throw "$dir\ggsci.exe not found" }
+    $r = Invoke-VmBatch $vm @("cd /d `"$dir`"", 'echo info all | ggsci.exe')
     $manager = $null
     $extracts = @()
     foreach ($line in $r.lines) {
@@ -159,10 +232,18 @@ function Step-GoldenGate($session) {
     }
     if (-not $manager) { throw 'No MANAGER line in the info all output' }
     if ($manager -ne 'RUNNING') { throw "Manager is $manager" }
-    if (-not $extracts.Count) { throw 'No EXTRACT in the info all output' }
-    $down = @($extracts | Where-Object { $_[1] -ne 'RUNNING' } | ForEach-Object { $_[0] + ' ' + $_[1] })
-    if ($down.Count) { throw ('Extract not running: ' + ($down -join ', ')) }
-    return 'Manager and ' + $extracts.Count + ' extract(s) running (' + (($extracts | ForEach-Object { $_[0] }) -join ', ') + ')'
+    # Only the extracts chosen for this VM on the page must run; others (e.g. one stopped for years) are not checked.
+    $required = @($vm.extracts | ForEach-Object { ([string]$_).ToUpper() })
+    if (-not $required.Count) { throw 'No extracts chosen for this VM' }
+    $problems = @()
+    foreach ($name in $required) {
+        $found = @($extracts | Where-Object { $_[0].ToUpper() -eq $name })
+        if (-not $found.Count) { $problems += "$name not in info all" }
+        elseif ($found[0][1] -ne 'RUNNING') { $problems += "$name $($found[0][1])" }
+    }
+    if ($problems.Count) { throw ('Extract not running: ' + ($problems -join ', ')) }
+    $ignored = @($extracts | Where-Object { $required -notcontains $_[0].ToUpper() } | ForEach-Object { $_[0] + ' ' + $_[1] })
+    return 'Manager and ' + ($required -join ', ') + ' running' + $(if ($ignored.Count) { ' (not checked: ' + ($ignored -join ', ') + ')' } else { '' })
 }
 
 function Assert-Rman($r, [string]$what) {
@@ -173,16 +254,22 @@ function Assert-Rman($r, [string]$what) {
     }
 }
 
-function Step-Backup($session) {
+function Invoke-Rman($vm, [string]$commands) {
+    Invoke-VmBatch $vm @('rman target / cmdfile="{dir}\{id}-cmd.rcv"') @{ 'cmd.rcv' = $commands }
+}
+
+function Step-Backup($vm) {
     $started = Get-Date
-    # Archived logs deleted from disk (step 1) are marked expired first, or the backup stops at them.
-    $r = Invoke-OnVm $session $RMAN @("crosscheck archivelog all;`r`nbackup database plus archivelog;`r`n")
+    # Archived logs deleted from disk are marked expired first, or the backup stops at them.
+    $r = Invoke-Rman $vm "crosscheck archivelog all;`r`nbackup database plus archivelog;`r`n"
     Assert-Rman $r 'Backup'
     return 'Backup completed in ' + [int]((Get-Date) - $started).TotalMinutes + ' min'
 }
 
-function Step-Switch($session) {
-    $r = Invoke-OnVm $session $SQLPLUS @("whenever sqlerror exit failure`r`nalter system switch logfile;`r`nexit`r`n")
+function Step-Switch($vm) {
+    $r = Invoke-VmBatch $vm @('sqlplus -S -L "/ as sysdba" @"{dir}\{id}-switch.sql"') @{
+        'switch.sql' = "whenever sqlerror exit failure`r`nalter system switch logfile;`r`nexit`r`n"
+    }
     $err = @($r.lines | Where-Object { $_ -match '\b(ORA|SP2)-\d+' } | Select-Object -First 2) -join ' / '
     if ($r.exit -ne 0 -or $err -or -not ($r.lines | Where-Object { $_ -match 'System altered' })) {
         throw ('Switch logfile failed (exit code ' + $r.exit + ')' + $(if ($err) { ': ' + $err } else { '' }))
@@ -190,46 +277,39 @@ function Step-Switch($session) {
     return 'System altered'
 }
 
-function Step-Obsolete($session) {
+function Step-Obsolete($vm) {
     # Backups deleted from disk are marked expired first, so delete obsolete does not stop at them.
-    $r = Invoke-OnVm $session $RMAN @("crosscheck backup;`r`ndelete noprompt obsolete;`r`n")
+    $r = Invoke-Rman $vm "crosscheck backup;`r`ndelete noprompt obsolete;`r`n"
     Assert-Rman $r 'Delete obsolete'
-    $deleted = @($r.lines | Where-Object { $_ -match 'Deleted (\d+) objects' } | ForEach-Object { [int]($_ -replace '\D', '') } | Measure-Object -Sum).Sum
     if (@($r.lines | Where-Object { $_ -match 'no obsolete backups found' }).Count) { return 'No obsolete backups found' }
+    $deleted = @($r.lines | Where-Object { $_ -match 'Deleted (\d+) objects' } | ForEach-Object { [int]($_ -replace '\D', '') } | Measure-Object -Sum).Sum
     return '' + [int]$deleted + ' obsolete object(s) deleted'
 }
 
 $RUN = @{ cleanup = 'Step-Cleanup'; gg = 'Step-GoldenGate'; backup = 'Step-Backup'; switch = 'Step-Switch'; obsolete = 'Step-Obsolete' }
 
-function Get-Disks($session) {
-    $want = @($cfg.drives | ForEach-Object { ([string]$_).ToUpper() })
-    @(Invoke-Command -Session $session -ScriptBlock $DISKS | ForEach-Object {
-            $p = ([string]$_).Split('|')
-            if (-not $want.Count -or $want -contains $p[0].ToUpper()) { [ordered]@{ drive = $p[0]; size = [double]$p[1]; free = [double]$p[2] } }
-        })
-}
-
 # ---- One VM -------------------------------------------------------------------------------------
 
-function Invoke-Vm($vm) {
+function Invoke-Vm($vmInfo) {
     $st = [ordered]@{
-        job = $cfg.id; bcode = $vm.bcode; name = $vm.name; ip = $vm.ip; by = $cfg.by
+        job = $cfg.id; bcode = $vmInfo.bcode; name = $vmInfo.name; ip = $vmInfo.ip; by = $cfg.by
         state = 'running'; step = $null; pid = $PID; queued = $null; started = (Now); ended = $null; error = $null
         diskBefore = $null; diskAfter = $null; steps = @()
     }
     foreach ($key in $STEPS.Keys) {
         $st.steps += [ordered]@{ key = $key; name = $STEPS[$key]; state = 'pending'; started = $null; ended = $null; note = $null }
     }
-    $script:logFile = Join-Path $dataDir ($vm.bcode + '.log')
+    $script:logFile = Join-Path $dataDir ($vmInfo.bcode + '.log')
     Retry { [IO.File]::WriteAllText($script:logFile, '', $utf8) }
     Save-Status $st
-    Write-Log ('RMan on ' + $vm.bcode + ' ' + $vm.name + ' (' + $vm.ip + '), started by ' + $cfg.by)
+    Write-Log ('RMan on ' + $vmInfo.bcode + ' ' + $vmInfo.name + ' (' + $vmInfo.ip + '), branch folder ' + $vmInfo.folder + ', started by ' + $cfg.by)
 
-    $session = $null
+    $vm = @{ ip = $vmInfo.ip; folder = [string]$vmInfo.folder; extracts = @($vmInfo.extracts); session = $null }
     try {
-        Write-Log 'Connecting over WinRM...'
-        $session = New-PSSession -ComputerName $vm.ip -Credential $cred -Authentication Negotiate -SessionOption (New-PSSessionOption -OpenTimeout 20000)
-        try { $st.diskBefore = @(Get-Disks $session) } catch { }
+        Write-Log 'Connecting (WMI and admin shares)...'
+        $vm.session = New-VmSession $vm.ip
+        [void](Get-Unc $vm.ip 'C:\')
+        try { $st.diskBefore = @(Get-Disks $vm) } catch { }
         Write-Log 'Connected'
 
         foreach ($s in $st.steps) {
@@ -240,7 +320,7 @@ function Invoke-Vm($vm) {
             Write-Log ''
             Write-Log ('== ' + $s.name + ' ==')
             try {
-                $s.note = [string](& $RUN[$s.key] $session)
+                $s.note = [string](& $RUN[$s.key] $vm)
                 $s.state = 'done'
                 Write-Log ('OK: ' + $s.note)
             }
@@ -265,10 +345,11 @@ function Invoke-Vm($vm) {
         Write-Log ('FAILED: ' + $st.error)
     }
     finally {
-        if ($session) {
-            try { $st.diskAfter = @(Get-Disks $session) } catch { }
-            Remove-PSSession $session -ErrorAction SilentlyContinue
+        if ($vm.session) {
+            try { $st.diskAfter = @(Get-Disks $vm) } catch { }
+            Remove-CimSession $vm.session -ErrorAction SilentlyContinue
         }
+        Close-Shares
         $st.step = $null
         $st.ended = Now
         Save-Status $st
@@ -279,10 +360,10 @@ function Invoke-Vm($vm) {
 # ---- Main: the VMs of the job, in order; a VM no longer queued for this job (cancelled) is skipped.
 
 try {
-    foreach ($vm in @($cfg.vms)) {
-        $cur = Read-Status $vm.bcode
+    foreach ($vmInfo in @($cfg.vms)) {
+        $cur = Read-Status $vmInfo.bcode
         if ($cur -and $cur.state -eq 'queued' -and $cur.job -eq $cfg.id) {
-            Invoke-Vm $vm
+            Invoke-Vm $vmInfo
         }
     }
 }

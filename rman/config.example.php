@@ -6,7 +6,7 @@ return [
     'user'      => 'Administrator',        // or HOSTNAME\user / DOMAIN\user
     'password'  => 'change-me',
     'ggsci_dir' => 'E:\goldengate',       // folder of ggsci.exe on the VMs
-    'ddb_dir'   => 'E:\ddb',              // step 1 empties the files in each of its subfolders (not deeper)
+    'ddb_dir'   => 'E:\DBB',              // step 1 empties log and the branch folder chosen on the page (not deeper)
     'drives'    => ['C:', 'E:'],           // drives whose space is shown
     // Never deleted by step 1, whatever their date (Oracle data, control and parameter files).
     'keep_ext'  => ['.dbf', '.ctl', '.ora'],
