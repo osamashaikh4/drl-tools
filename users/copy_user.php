@@ -91,8 +91,7 @@ $employees = get_employees_list($main_conn);
             <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
                 ← Back to Dashboard
             </a>
-            <h1 class="text-2xl font-bold text-slate-900">Copy Existing User</h1>
-            <p class="text-sm text-slate-500">Replicate user profile, roles, and privileges.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Copy Existing User <?= info_tip_start() ?>Replicate user profile, roles, and privileges.<?= info_tip_end() ?></h1>
         </div>
     </div>
 

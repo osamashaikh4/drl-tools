@@ -113,8 +113,7 @@ $defaultTo   = date('Y-m-t', strtotime('first day of last month'));
         <a href="../index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
             ← Back to Dashboard
         </a>
-        <h1 class="text-2xl font-bold text-slate-900">Histo Doctor Counts</h1>
-        <p class="text-sm text-slate-500">Histopathology and cytology reports per doctor and branch for a period, from the 253 database.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Histo Doctor Counts <?= info_tip_start() ?>Histopathology and cytology reports per doctor and branch for a period, from the 253 database.<?= info_tip_end() ?></h1>
     </div>
 
     <form id="countsForm" class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">

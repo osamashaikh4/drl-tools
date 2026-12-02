@@ -202,8 +202,7 @@ $devices = array_map(fn($d) => ['name' => $d['name'] ?? $d['ip'], 'ip' => $d['ip
 <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-            <h1 class="text-2xl font-bold text-slate-900">CCTV</h1>
-            <p class="text-sm text-slate-500">Hikvision cameras and NVRs: live view with zoom, picture settings, recordings, channel and disk health, clock and reboot. Click a picture or channel to open it.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">CCTV <?= info_tip_start() ?>Hikvision cameras and NVRs: live view with zoom, picture settings, recordings, channel and disk health, clock and reboot. Click a picture or channel to open it.<?= info_tip_end() ?></h1>
         </div>
         <div class="flex gap-1 rounded-xl bg-slate-100 p-1">
             <button type="button" class="view-tab px-4 py-2 rounded-lg text-sm font-semibold" data-v="status">Status</button>

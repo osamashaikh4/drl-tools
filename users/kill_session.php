@@ -117,8 +117,7 @@ $branches = get_branches_list($conn, $connections);
 <div class="max-w-5xl mx-auto py-10 px-4 sm:px-6 lg:px-8">
     <div class="mb-6">
         <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">← Back to Dashboard</a>
-        <h1 class="text-2xl font-bold text-slate-900">Kill User Sessions</h1>
-        <p class="text-sm text-slate-500">End an employee's database sessions on a branch, e.g. a hung or locked login.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Kill User Sessions <?= info_tip_start() ?>End an employee's database sessions on a branch, e.g. a hung or locked login.<?= info_tip_end() ?></h1>
     </div>
 
     <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">

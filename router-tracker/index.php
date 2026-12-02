@@ -225,8 +225,7 @@ include __DIR__ . '/../header.php';
 <div class="viz-root max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-            <h1 class="text-2xl font-bold text-slate-900">Router Activity Tracker</h1>
-            <p class="text-sm text-slate-500">Who is connected to the router and how much bandwidth each device uses, live and over time. Speeds are as the router reports them; data volumes are estimated from them.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Router Activity Tracker <?= info_tip_start() ?>Who is connected to the router and how much bandwidth each device uses, live and over time. Speeds are as the router reports them; data volumes are estimated from them.<?= info_tip_end() ?></h1>
         </div>
         <?php if (count($routers) > 1): ?>
             <select id="router" class="rounded-lg border border-slate-300 text-sm p-2 bg-white">

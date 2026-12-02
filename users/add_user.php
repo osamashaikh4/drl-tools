@@ -97,8 +97,7 @@ $designations = get_designations_list($conn);
             <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
                 ← Back to Dashboard
             </a>
-            <h1 class="text-2xl font-bold text-slate-900">Add New User / Employee</h1>
-            <p class="text-sm text-slate-500">Fill out employee profile details to register into selected branch databases.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Add New User / Employee <?= info_tip_start() ?>Fill out employee profile details to register into selected branch databases.<?= info_tip_end() ?></h1>
         </div>
     </div>
 

@@ -102,3 +102,20 @@ if (($user = current_user()) !== null && ($USERS[$user]['tools'] !== '*' || !emp
     $TOOLS = array_filter($TOOLS, 'user_can', ARRAY_FILTER_USE_KEY);
 }
 unset($user, $key, $shared);
+
+// Page description shown in a tooltip on an ⓘ icon next to the page title (on hover, keyboard focus or tap):
+//   <h1 class="... flex items-center gap-2">Title <?= info_tip_start() ?>description HTML<?= info_tip_end() ?></h1>
+function info_tip_start(string $label = 'About this page'): string
+{
+    static $n = 0;
+    $id = 'pageInfo' . ++$n;
+
+    return '<span class="relative group inline-flex">'
+        . '<button type="button" class="inline-flex items-center justify-center w-5 h-5 rounded-full border border-slate-300 text-[11px] font-bold italic font-serif text-slate-500 hover:text-slate-800 hover:border-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-300" aria-label="' . htmlspecialchars($label) . '" aria-describedby="' . $id . '">i</button>'
+        . '<span id="' . $id . '" role="tooltip" class="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute left-0 top-full z-30 mt-2 w-[min(32rem,calc(100vw-2rem))] rounded-lg bg-slate-900 px-4 py-3 text-xs font-normal leading-relaxed text-slate-100 shadow-lg">';
+}
+
+function info_tip_end(): string
+{
+    return '</span></span>';
+}

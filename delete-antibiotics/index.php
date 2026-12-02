@@ -9,11 +9,7 @@ include __DIR__ . '/../header.php';
         <a href="../index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
             ← Back to Dashboard
         </a>
-        <h1 class="text-2xl font-bold text-slate-900">Delete Antibiotics</h1>
-        <p class="text-sm text-slate-500 mt-1">
-            Finds the PIPARAMVDTL rows of each lab no on its branch, copies them to
-            <span class="font-medium text-slate-700">deleted antibiotics.xlsx</span> and then deletes them.
-        </p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Delete Antibiotics <?= info_tip_start() ?>Finds the PIPARAMVDTL rows of each lab no on its branch, copies them to <span class="font-semibold">deleted antibiotics.xlsx</span> and then deletes them.<?= info_tip_end() ?></h1>
     </div>
 
     <form id="findForm" class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">

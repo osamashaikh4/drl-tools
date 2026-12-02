@@ -553,12 +553,7 @@ include __DIR__ . '/../header.php';
 <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div class="max-w-3xl">
-            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">RMan
-                <span class="relative group inline-flex">
-                    <button type="button" class="inline-flex items-center justify-center w-5 h-5 rounded-full border border-slate-300 text-[11px] font-bold italic font-serif text-slate-500 hover:text-slate-800 hover:border-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-300" aria-label="What RMan does" aria-describedby="rmanInfo">i</button>
-                    <span id="rmanInfo" role="tooltip" class="invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity absolute left-0 top-full z-30 mt-2 w-[min(32rem,calc(100vw-2rem))] rounded-lg bg-slate-900 px-4 py-3 text-xs font-normal leading-relaxed text-slate-100 shadow-lg">RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in the VM's <span class="font-mono">DBB\log</span> and branch folder (keeping today's and yesterday's; skipped on VMs without DBB) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span> → empty the recycle bin. A step that fails stops the run on that VM. Old RMAN backup sets can be deleted by hand with <span class="font-semibold">Backups ▾</span> on a row.</span>
-                </span>
-            </h1>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">RMan <?= info_tip_start('What RMan does') ?>RMAN maintenance on each branch DB VM, over WMI and the admin shares: delete old files in the VM's <span class="font-mono">DBB\log</span> and branch folder (keeping today's and yesterday's; skipped on VMs without DBB) → GoldenGate check → <span class="font-mono">backup database plus archivelog</span> → <span class="font-mono">switch logfile</span> → <span class="font-mono">delete obsolete</span> → empty the recycle bin. A step that fails stops the run on that VM. Old RMAN backup sets can be deleted by hand with <span class="font-semibold">Backups ▾</span> on a row.<?= info_tip_end() ?></h1>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             <button id="detectAll" <?= $config ? '' : 'disabled' ?> class="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 disabled:opacity-60 disabled:cursor-not-allowed">Detect setup</button>

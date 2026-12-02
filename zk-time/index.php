@@ -288,8 +288,7 @@ include __DIR__ . '/../header.php';
 
 <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="mb-6">
-        <h1 class="text-2xl font-bold text-slate-900">ZK Devices</h1>
-        <p class="text-sm text-slate-500">ZKTeco attendance machines: clock, users, attendance log and maintenance (UDP 4370; on a TCP device the attendance log comes over TCP). Times are Pakistan time.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">ZK Devices <?= info_tip_start() ?>ZKTeco attendance machines: clock, users, attendance log and maintenance (UDP 4370; on a TCP device the attendance log comes over TCP). Times are Pakistan time.<?= info_tip_end() ?></h1>
     </div>
 
     <!-- Device picker: each shows whether it answers. -->

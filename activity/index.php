@@ -184,8 +184,7 @@ $modelsOk = is_file(__DIR__ . '/models/yolo11n.onnx') && is_file(__DIR__ . '/mod
 <div class="viz-root max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-            <h1 class="text-2xl font-bold text-slate-900">Activity</h1>
-            <p class="text-sm text-slate-500">How many people each camera sees and whether they are standing, sitting, walking or on a phone. Counts only: no faces or identities, and only the latest picture per camera is kept.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Activity <?= info_tip_start() ?>How many people each camera sees and whether they are standing, sitting, walking or on a phone. Counts only: no faces or identities, and only the latest picture per camera is kept.<?= info_tip_end() ?></h1>
         </div>
         <div class="flex items-center gap-3 bg-white rounded-xl border border-slate-200 px-4 py-2">
             <span class="text-sm font-semibold text-slate-700" id="onLabel">Off</span>

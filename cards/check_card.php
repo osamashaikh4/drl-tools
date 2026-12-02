@@ -14,8 +14,7 @@ $iccode   = trim($_GET['iccode'] ?? '');
         <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
             ← Back to Dashboard
         </a>
-        <h1 class="text-2xl font-bold text-slate-900">Check Card</h1>
-        <p class="text-sm text-slate-500">Find which branches have a card number.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Check Card <?= info_tip_start() ?>Find which branches have a card number.<?= info_tip_end() ?></h1>
     </div>
 
     <form id="checkForm" class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm mb-6 flex flex-wrap items-end gap-4">

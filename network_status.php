@@ -159,8 +159,7 @@ include __DIR__ . '/header.php';
 <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-            <h1 class="text-2xl font-bold text-slate-900">Network Status</h1>
-            <p class="text-sm text-slate-500">Ping, Oracle listener and database login for every branch server.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Network Status <?= info_tip_start() ?>Ping, Oracle listener and database login for every branch server.<?= info_tip_end() ?></h1>
         </div>
         <div class="flex flex-wrap items-end gap-3">
             <label class="text-xs font-semibold text-slate-600">

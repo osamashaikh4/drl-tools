@@ -66,8 +66,7 @@ $branches  = get_branches_list($conn, $connections);
             <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
                 ← Back to Dashboard
             </a>
-            <h1 class="text-2xl font-bold text-slate-900">Manage User Account</h1>
-            <p class="text-sm text-slate-500">Reset a database password, unlock a locked account, or do both at once on a branch.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Manage User Account <?= info_tip_start() ?>Reset a database password, unlock a locked account, or do both at once on a branch.<?= info_tip_end() ?></h1>
         </div>
     </div>
 

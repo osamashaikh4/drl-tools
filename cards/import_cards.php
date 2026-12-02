@@ -168,8 +168,7 @@ $step  = 'w-6 h-6 rounded-full bg-emerald-100 text-emerald-600 text-xs flex item
 <div class="max-w-6xl mx-auto py-10 px-4 sm:px-6 lg:px-8">
     <div class="mb-6">
         <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">← Back to Dashboard</a>
-        <h1 class="text-2xl font-bold text-slate-900">Import Cards from Excel</h1>
-        <p class="text-sm text-slate-500">Load a sheet, tell us what each column is, check the preview, then create the cards on one or more branches.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Import Cards from Excel <?= info_tip_start() ?>Load a sheet, tell us what each column is, check the preview, then create the cards on one or more branches.<?= info_tip_end() ?></h1>
     </div>
 
     <?php if (!empty($errorMsg)): ?>

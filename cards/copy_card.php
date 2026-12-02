@@ -66,8 +66,7 @@ $branches = card_branches_list($conn, $connections);
             <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
                 ← Back to Dashboard
             </a>
-            <h1 class="text-2xl font-bold text-slate-900">Copy Card</h1>
-            <p class="text-sm text-slate-500">Copy cards with all their holders from one branch into one or more branches.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Copy Card <?= info_tip_start() ?>Copy cards with all their holders from one branch into one or more branches.<?= info_tip_end() ?></h1>
         </div>
     </div>
 

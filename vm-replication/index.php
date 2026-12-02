@@ -82,8 +82,7 @@ include __DIR__ . '/../header.php';
 <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-            <h1 class="text-2xl font-bold text-slate-900">VM Replication</h1>
-            <p class="text-sm text-slate-500">Hyper-V replication health of every VM on each host: the same data as <span class="font-mono">Get-VMReplication</span>, read over WMI. Open a VM's Details for its statistics and recent jobs.</p>
+            <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">VM Replication <?= info_tip_start() ?>Hyper-V replication health of every VM on each host: the same data as <span class="font-mono">Get-VMReplication</span>, read over WMI. Open a VM's Details for its statistics and recent jobs.<?= info_tip_end() ?></h1>
         </div>
         <button id="runAll" <?= $hosts ? '' : 'disabled' ?> class="px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-700 text-sm font-semibold text-white shadow disabled:opacity-60 disabled:cursor-not-allowed">Check All</button>
     </div>

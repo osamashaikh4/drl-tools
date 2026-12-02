@@ -184,8 +184,7 @@ include __DIR__ . '/../header.php';
 
 <div class="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
     <div class="mb-6">
-        <h1 class="text-2xl font-bold text-slate-900">Network Scan</h1>
-        <p class="text-sm text-slate-500">Every device on the chosen subnets: IP, MAC and maker, host name, open ports and a best guess at what it is. Devices that block ping are still found on this server's own subnets through ARP.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Network Scan <?= info_tip_start() ?>Every device on the chosen subnets: IP, MAC and maker, host name, open ports and a best guess at what it is. Devices that block ping are still found on this server's own subnets through ARP.<?= info_tip_end() ?></h1>
     </div>
 
     <form id="scanForm" class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 mb-6 flex flex-wrap items-end gap-4">

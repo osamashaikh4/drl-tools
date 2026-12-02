@@ -7,8 +7,7 @@ include __DIR__ . '/header.php';
     <div class="bg-white rounded-3xl border border-slate-200 shadow-sm p-8">
         <div class="flex items-center justify-between pb-6 mb-6 border-b border-slate-100">
             <div>
-                <h1 class="text-2xl font-bold text-slate-900">Execution & Synchronization Results</h1>
-                <p class="text-sm text-slate-500">Summary of database operations executed across branch servers.</p>
+                <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Execution & Synchronization Results <?= info_tip_start() ?>Summary of database operations executed across branch servers.<?= info_tip_end() ?></h1>
             </div>
             <a href="index.php" class="px-4 py-2 bg-blue-50 text-blue-600 rounded-xl text-sm font-semibold hover:bg-blue-100 transition-colors">
                 ← Back to Dashboard

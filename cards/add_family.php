@@ -154,8 +154,7 @@ $title = 'text-base font-bold text-slate-900 mb-4 pb-3 border-b border-slate-100
         <a href="index.php" class="text-xs font-semibold text-slate-500 hover:text-blue-600 flex items-center gap-1 mb-2">
             ← Back to Dashboard
         </a>
-        <h1 class="text-2xl font-bold text-slate-900">Add Family Members</h1>
-        <p class="text-sm text-slate-500">Add family members to an existing card on one or more branches.</p>
+        <h1 class="text-2xl font-bold text-slate-900 flex items-center gap-2">Add Family Members <?= info_tip_start() ?>Add family members to an existing card on one or more branches.<?= info_tip_end() ?></h1>
     </div>
 
     <?php if (!empty($errorMsg)): ?>
