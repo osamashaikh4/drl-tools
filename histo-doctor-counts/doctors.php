@@ -8,4 +8,5 @@ return [
     ['name' => 'DR.ZAHID ALI NOHRI',     'match' => 'ZAHID'],
     ['name' => 'DR.ABDUL AZIZ SHEIKH',   'match' => 'AZIZ'],
     ['name' => 'DR.RIYASAT AHMED MEMON', 'match' => 'RIYASAT'],
+    ['name' => 'DR.GHULAM FATIMA',       'match' => 'FATIMA'],
 ];
