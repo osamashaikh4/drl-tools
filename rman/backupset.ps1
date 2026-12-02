@@ -96,7 +96,7 @@ try {
                     foreach ($f in $cmd, $rcv, $out) { try { [IO.File]::Delete((& $unc $f)) } catch { } }
                 }
                 $exit = @($lines | Where-Object { $_ -match '^__EXIT__(-?\d+)' } | ForEach-Object { [int]($_ -replace '\D', '') })
-                $errs = @($lines | Where-Object { $_ -match '^(RMAN|ORA)-\d+' } | Select-Object -First 3)
+                $errs = @($lines | Where-Object { $_ -match '^\s*(RMAN|ORA)-\d+' -and $_ -notmatch 'RMAN-0057[01]|RMAN-00569' } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
                 $gone = @($lines | Where-Object { $_ -match 'Deleted (\d+) EXPIRED objects' } | ForEach-Object { [int]($_ -replace '\D', '') } | Measure-Object -Sum).Sum
                 $result.rman = $(if (($exit.Count -and $exit[0] -ne 0) -or ($lines -match 'ERROR MESSAGE STACK FOLLOWS')) {
                         'RMAN crosscheck failed' + $(if ($errs.Count) { ': ' + ($errs -join ' / ') } else { '' })

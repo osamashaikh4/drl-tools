@@ -254,7 +254,8 @@ function Step-GoldenGate($vm) {
 function Assert-Rman($r, [string]$what) {
     $failed = $r.exit -ne 0 -or ($r.lines | Where-Object { $_ -match 'ERROR MESSAGE STACK FOLLOWS' })
     if ($failed) {
-        $err = @($r.lines | Where-Object { $_ -match '^(RMAN|ORA)-\d+' } | Select-Object -First 3) -join ' / '
+        # RMAN-00571 / RMAN-00569 are only the "ERROR MESSAGE STACK FOLLOWS" banner; the real error comes after.
+        $err = @($r.lines | Where-Object { $_ -match '^\s*(RMAN|ORA)-\d+' -and $_ -notmatch 'RMAN-0057[01]|RMAN-00569' } | ForEach-Object { $_.Trim() } | Select-Object -First 3) -join ' / '
         throw ($what + ' failed (exit code ' + $r.exit + ')' + $(if ($err) { ': ' + $err } else { '' }))
     }
 }
