@@ -801,13 +801,14 @@ include __DIR__ . '/../header.php';
                 fra = `<div class="mb-4 pb-3 border-b border-slate-200">
                     <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-slate-700">
                         <span class="font-semibold">Recovery area</span> <span class="font-mono text-slate-500">${esc(f.path)}</span>
-                        <span class="tabular-nums ${pct > 0.9 ? 'text-red-700 font-semibold' : ''}">${gb(f.used)} used of ${gb(f.limit)} limit</span>
+                        <span class="tabular-nums">Current size: <span class="font-mono font-semibold text-slate-900">db_recovery_file_dest_size = ${Math.round(f.limit / 1073741824)}G</span></span>
+                        <span class="tabular-nums ${pct > 0.9 ? 'text-red-700 font-semibold' : ''}">${gb(f.used)} used (${Math.round(pct * 100)}%)</span>
                         <span class="tabular-nums text-slate-500">${gb(f.reclaimable)} reclaimable</span>
                         ${f.driveFree != null ? `<span class="tabular-nums text-slate-500">${esc(f.drive)} ${gb(f.driveFree)} free</span>` : ''}
                     </div>
                     <div class="mt-1 h-1.5 max-w-md rounded-full bg-slate-200 overflow-hidden"><div class="h-full ${tone} progress-bar" style="transform:scaleX(${Math.min(1, pct).toFixed(3)})"></div></div>
                     <div class="mt-2 flex flex-wrap items-center gap-2">
-                        <label class="text-slate-600">Raise limit to</label>
+                        <label class="text-slate-600">Raise from <span class="font-semibold tabular-nums">${Math.round(f.limit / 1073741824)} GB</span> to</label>
                         <input type="number" class="bs-fra w-20 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs tabular-nums" min="${Math.floor(f.limit / 1073741824) + 1}" max="${max}" value="${suggest > f.limit / 1073741824 ? suggest : ''}"> <span class="text-slate-600">GB</span>
                         <button type="button" class="bs-fra-set px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 font-semibold text-white">Apply</button>
                         <span class="text-slate-400">(at most ${max} GB: used + free on ${esc(f.drive || 'the drive')})</span>
