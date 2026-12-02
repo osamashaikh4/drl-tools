@@ -852,7 +852,7 @@ include __DIR__ . '/../header.php';
 
         // ---- Old backup sets (optional, chosen by hand) -----------------------------------------------
         function bsHtml(bcode, r) {
-            const days = r.days || [];
+            const days = [].concat(r.days || []);
             const rows = days.map((d) => {
                 const latest = d.name === r.latest;
                 return `<tr class="border-t border-slate-200">

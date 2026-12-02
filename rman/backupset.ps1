@@ -129,7 +129,7 @@ try {
             $result.fraChanged = 'Recovery area limit raised from ' + ('{0:N0}' -f ($fra.limit / 1GB)) + ' GB to ' + $gbWanted + ' GB'
         }
 
-        $days   = & $list $base
+        $days   = @(& $list $base)
         $latest = @($days | Where-Object { $_.files -gt 0 } | Select-Object -Last 1 | ForEach-Object { $_.name })
         $result.latest = $(if ($latest.Count) { $latest[0] } else { '' })
 
@@ -163,7 +163,7 @@ try {
                 $result.rmanOk = -not ($r.exit -ne 0 -or ($r.lines -match 'ERROR MESSAGE STACK FOLLOWS'))
                 $result.rman = $(if ($result.rmanOk) { 'RMAN: ' + [int]$gone + ' expired backup object(s) removed from the catalog' } else { 'RMAN crosscheck failed' + $(if ($e) { ': ' + $e } else { '' }) })
             }
-            $days = & $list $base
+            $days = @(& $list $base)
         }
         $result.days = $days
         $result.fra  = & $fraInfo
