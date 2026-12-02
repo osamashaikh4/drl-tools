@@ -205,6 +205,7 @@ function rman_all_statuses(): array
 //   GET  ?action=gg&bcode=..                  the VM's GoldenGate manager and extracts (ggsci info all)
 //   GET  ?action=backupset&bcode=..           day folders of the VM's flash_recovery_area\<DB>\BACKUPSET
 //   POST action=backupset bcode=.. days[]=..  delete those day folders (never the latest backup), then rman crosscheck
+//   POST action=backupset bcode=.. fraGb=n    raise the recovery area limit (db_recovery_file_dest_size) to n GB
 //   POST action=detect bcode=..               find the VM's DBB, log folder, GoldenGate and extracts; save them
 //   POST action=save bcode=.. folder=.. | extracts[]=..   change the branch folder or the extracts
 //   POST action=run    bcodes[]=..            queue a run on these VMs (one worker, one VM at a time)
@@ -284,16 +285,27 @@ if ($action !== '') {
     // Day folders of the VM's BACKUPSET (and, on POST with days[], deleting the chosen ones). The folder
     // is found on first use and saved with the VM's setup.
     if ($action === 'backupset') {
-        $days = [];
+        $days  = [];
+        $fraGb = '';
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            $days = array_values(array_unique(array_map('strval', (array) ($_POST['days'] ?? []))));
-            if (!$days || array_filter($days, fn($d) => !preg_match('/^\d{4}_\d{2}_\d{2}$/', $d))) {
-                http_response_code(400);
-                echo json_encode(['ok' => false, 'error' => 'Choose the day folders to delete']);
-                exit();
+            if (isset($_POST['fraGb'])) {
+                $fraGb = trim((string) $_POST['fraGb']);
+                if (!preg_match('/^\d{1,4}$/', $fraGb) || (int) $fraGb < 1) {
+                    http_response_code(400);
+                    echo json_encode(['ok' => false, 'error' => 'Enter the new limit in whole GB']);
+                    exit();
+                }
+            } else {
+                $days = array_values(array_unique(array_map('strval', (array) ($_POST['days'] ?? []))));
+                if (!$days || array_filter($days, fn($d) => !preg_match('/^\d{4}_\d{2}_\d{2}$/', $d))) {
+                    http_response_code(400);
+                    echo json_encode(['ok' => false, 'error' => 'Choose the day folders to delete']);
+                    exit();
+                }
             }
+            // Raising the limit is safe at any time; deleting backup files is not while RMAN works.
             $st = rman_all_statuses()[$bcode] ?? null;
-            if (in_array($st['state'] ?? '', ['queued', 'running'], true)) {
+            if ($days && in_array($st['state'] ?? '', ['queued', 'running'], true)) {
                 echo json_encode(['ok' => false, 'error' => 'RMan is queued or running on this VM; delete backups after it finishes']);
                 exit();
             }
@@ -301,6 +313,7 @@ if ($action !== '') {
         $r = rman_ps_script('backupset.ps1', $vmEnv + [
             'RM_BACKUPSET' => (string) ($setup[$bcode]['backupset'] ?? ''),
             'RM_DELETE'    => implode(',', $days),
+            'RM_FRA_GB'    => $fraGb,
         ]);
         if (!empty($r['ok']) && isset($setup[$bcode]) && ($setup[$bcode]['backupset'] ?? '') !== $r['path']) {
             $lock = fopen($dataDir . '/queue.lock', 'c');
@@ -312,8 +325,9 @@ if ($action !== '') {
             }
             flock($lock, LOCK_UN);
         }
-        if ($days) {
-            @file_put_contents($dataDir . '/backupset.log', date('Y-m-d H:i:s') . " $by $bcode deleted " . implode(',', (array) ($r['deleted'] ?? [])) . (empty($r['ok']) ? ' error: ' . ($r['error'] ?? '') : '') . "\r\n", FILE_APPEND);
+        if ($days || $fraGb !== '') {
+            $what = $days ? 'deleted ' . implode(',', (array) ($r['deleted'] ?? [])) : 'recovery area limit ' . $fraGb . 'G';
+            @file_put_contents($dataDir . '/backupset.log', date('Y-m-d H:i:s') . " $by $bcode $what" . (empty($r['ok']) ? ' error: ' . ($r['error'] ?? '') : '') . "\r\n", FILE_APPEND);
         }
         echo json_encode($r);
         exit();
@@ -776,14 +790,38 @@ include __DIR__ . '/../header.php';
                     <td class="py-1 text-slate-400">${esc(d.newest)}${latest ? ' <span class="ml-1 text-emerald-700 font-semibold">latest backup · kept</span>' : ''}</td>
                 </tr>`;
             }).join('');
-            return `<div class="mb-2 text-slate-700">Backup sets in <span class="font-mono">${esc(r.path)}</span>. Tick the days to delete; after deleting, RMAN crosschecks so it forgets them. The latest backup cannot be deleted.</div>
+            const f = r.fra || {};
+            let fra;
+            if (f.error || !f.limit) {
+                fra = `<div class="mb-3 text-red-700 break-words">${esc(f.error || 'Recovery area not read')}</div>`;
+            } else {
+                const pct = f.used / f.limit, tone = pct > 0.9 ? 'bg-red-500' : pct > 0.75 ? 'bg-amber-500' : 'bg-emerald-500';
+                const max = f.driveFree != null ? Math.floor((f.used + f.driveFree) / 1073741824) : 9999;
+                const suggest = Math.min(max, Math.ceil(f.limit / 1073741824) + 30);
+                fra = `<div class="mb-4 pb-3 border-b border-slate-200">
+                    <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-slate-700">
+                        <span class="font-semibold">Recovery area</span> <span class="font-mono text-slate-500">${esc(f.path)}</span>
+                        <span class="tabular-nums ${pct > 0.9 ? 'text-red-700 font-semibold' : ''}">${gb(f.used)} used of ${gb(f.limit)} limit</span>
+                        <span class="tabular-nums text-slate-500">${gb(f.reclaimable)} reclaimable</span>
+                        ${f.driveFree != null ? `<span class="tabular-nums text-slate-500">${esc(f.drive)} ${gb(f.driveFree)} free</span>` : ''}
+                    </div>
+                    <div class="mt-1 h-1.5 max-w-md rounded-full bg-slate-200 overflow-hidden"><div class="h-full ${tone} progress-bar" style="transform:scaleX(${Math.min(1, pct).toFixed(3)})"></div></div>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                        <label class="text-slate-600">Raise limit to</label>
+                        <input type="number" class="bs-fra w-20 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs tabular-nums" min="${Math.floor(f.limit / 1073741824) + 1}" max="${max}" value="${suggest > f.limit / 1073741824 ? suggest : ''}"> <span class="text-slate-600">GB</span>
+                        <button type="button" class="bs-fra-set px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 font-semibold text-white">Apply</button>
+                        <span class="text-slate-400">(at most ${max} GB: used + free on ${esc(f.drive || 'the drive')})</span>
+                    </div>
+                </div>`;
+            }
+            return `${fra}<div class="mb-2 text-slate-700">Backup sets in <span class="font-mono">${esc(r.path)}</span>. Tick the days to delete; after deleting, RMAN crosschecks so it forgets them. The latest backup cannot be deleted.</div>
                 ${days.length ? `<table class="text-xs"><thead><tr class="text-slate-500"><th class="py-1 pr-2 text-left"><input type="checkbox" class="bs-all" title="All except the latest"></th><th class="py-1 pr-4 text-left">Day</th><th class="py-1 pr-4 text-right">Files</th><th class="py-1 pr-4 text-right">Size</th><th class="py-1 text-left">Last written</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="text-slate-500">No backup sets.</p>'}
                 <div class="mt-3 flex items-center gap-3"><button type="button" class="bs-del px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-500 font-semibold text-white disabled:opacity-50" disabled>Delete selected</button><span class="bs-sum text-slate-500"></span></div>`;
         }
 
         function loadBackups(bcode, $box, data) {
             const post = !!data;
-            $box.html(SPINNER + (post ? ' Deleting and running RMAN crosscheck on the VM…' : ' Reading the backup sets on the VM…'));
+            $box.html(SPINNER + (post && data.fraGb ? ' Raising the recovery area limit on the VM…' : post ? ' Deleting and running RMAN crosscheck on the VM…' : ' Reading the backup sets on the VM…'));
             return $.ajax({ url: 'index.php', method: post ? 'POST' : 'GET', data: Object.assign({ action: 'backupset', bcode }, data || {}), dataType: 'json', timeout: post ? 900000 : 120000 })
                 .done((r) => {
                     if (!r.ok) {
@@ -792,7 +830,9 @@ include __DIR__ . '/../header.php';
                     }
                     if (setup[bcode]) setup[bcode].backupset = r.path;
                     $box.html(bsHtml(bcode, r));
-                    if (post) {
+                    if (post && data.fraGb) {
+                        toast(true, esc(nameOf(bcode)) + ': ' + esc(r.fraChanged || 'limit changed'));
+                    } else if (post) {
                         const msg = (r.deleted || []).length + ' day(s) deleted, ' + gb(r.freed || 0) + ' freed' + (r.rman ? ' · ' + r.rman : '');
                         toast(!(r.failed || []).length && r.rmanOk !== false, esc(nameOf(bcode)) + ': ' + esc(msg) + ((r.failed || []).length ? ' · not deleted: ' + esc(r.failed.join(', ')) : ''));
                         checkDisk(bcode);
@@ -809,6 +849,16 @@ include __DIR__ . '/../header.php';
             const $box = $('<div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-500"></div>');
             $('<tr class="vm-bs-row"></tr>').attr('data-bcode', bcode).append($('<td colspan="5" class="px-4 pb-4"></td>').append($box)).insertAfter($r);
             loadBackups(bcode, $box);
+        });
+
+        $(document).on('click', '.bs-fra-set', function() {
+            const $p = $(this).closest('.vm-bs-row'), bcode = String($p.attr('data-bcode'));
+            const $in = $p.find('.bs-fra'), n = parseInt($in.val(), 10);
+            const min = Number($in.attr('min')), max = Number($in.attr('max'));
+            if (!n || n < min) return toast(false, 'Enter a limit of at least ' + min + ' GB');
+            if (n > max) return toast(false, 'At most ' + max + ' GB fits on the drive');
+            if (!confirm('Raise the recovery area limit on ' + nameOf(bcode) + ' to ' + n + ' GB?\n\nalter system set db_recovery_file_dest_size=' + n + 'G scope=both;')) return;
+            loadBackups(bcode, $p.find('td > div'), { fraGb: n });
         });
 
         $(document).on('change', '.bs-all', function() {

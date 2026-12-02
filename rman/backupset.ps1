@@ -1,11 +1,15 @@
-# Lists, and on request deletes, the day folders of a DB VM's RMAN backup sets
-# (X:\app\<user>\flash_recovery_area\<DB>\BACKUPSET\YYYY_MM_DD); called by index.php. Prints one JSON object.
-# Files are read and deleted over the admin share. After a delete, rman "crosscheck backup" and
-# "delete noprompt expired backup" run on the VM (WMI over DCOM) so the control file forgets the deleted pieces.
-# The newest day folder that holds backup pieces is never deleted: it is the latest backup.
+# Backups panel of one DB VM; called by index.php. Prints one JSON object.
+#  - Lists the day folders of its RMAN backup sets (X:\app\<user>\flash_recovery_area\<DB>\BACKUPSET\YYYY_MM_DD)
+#    and its recovery area limit and use (v$recovery_file_dest, the "show parameter db_recovery" values).
+#  - On request deletes chosen day folders over the admin share, then runs rman "crosscheck backup" and
+#    "delete noprompt expired backup" so the control file forgets the deleted pieces. The newest day folder
+#    that holds backup pieces is never deleted: it is the latest backup.
+#  - On request raises the recovery area limit: alter system set db_recovery_file_dest_size=<n>G scope=both.
+# rman and sqlplus run on the VM from a .cmd file started with WMI over DCOM; output is read over the share.
 #   RM_HOST, RM_USER, RM_PASS  VM and admin account (through the environment, never on a command line)
 #   RM_BACKUPSET               BACKUPSET folder already saved for the VM ('' = find it)
-#   RM_DELETE                  day folders to delete, comma separated ('' = only list)
+#   RM_DELETE                  day folders to delete, comma separated ('' = none)
+#   RM_FRA_GB                  new recovery area limit in GB ('' = leave it)
 $ErrorActionPreference = 'Stop'
 
 try {
@@ -28,6 +32,53 @@ try {
         }
         $root + $path.Substring(2)
     }
+
+    # Runs one command line on the VM with an input file (rman cmdfile or sql script) written next to it;
+    # {in} in the command is that file. Returns @{ lines; exit }.
+    $remote = {
+        param([string]$command, [string]$ext, [string]$content)
+        $id  = 'drl-rman-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+        $cmd = "C:\Windows\Temp\$id.cmd"
+        $in  = "C:\Windows\Temp\$id.$ext"
+        $out = "C:\Windows\Temp\$id.out"
+        try {
+            [IO.File]::WriteAllText((& $unc $in), $content, [Text.Encoding]::ASCII)
+            [IO.File]::WriteAllText((& $unc $cmd), "@echo off`r`n" + $command.Replace('{in}', $in) + "`r`necho __EXIT__%ERRORLEVEL%`r`n", [Text.Encoding]::ASCII)
+            $p = Invoke-CimMethod -CimSession $cim -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "cmd.exe /c $cmd > $out 2>&1"; CurrentDirectory = 'C:\Windows\Temp' }
+            if ($p.ReturnValue -ne 0) { throw ('Could not start the command on the VM (Win32_Process.Create returned ' + $p.ReturnValue + ')') }
+            for ($i = 0; $i -lt 600 -and (Get-CimInstance -CimSession $cim -ClassName Win32_Process -Filter "ProcessId=$($p.ProcessId)"); $i++) { Start-Sleep -Seconds 1 }
+            $lines = @(Get-Content -LiteralPath (& $unc $out))
+        }
+        finally {
+            foreach ($f in $cmd, $in, $out) { try { [IO.File]::Delete((& $unc $f)) } catch { } }
+        }
+        $exit = @($lines | Where-Object { $_ -match '^__EXIT__(-?\d+)' } | ForEach-Object { [int]($_ -replace '[^\d-]', '') })
+        @{ lines = @($lines | Where-Object { $_ -notmatch '^__EXIT__' }); exit = $(if ($exit.Count) { $exit[0] } else { $null }) }
+    }
+    $sql = {
+        param([string]$text)
+        & $remote 'sqlplus -S -L "/ as sysdba" @{in}' 'sql' ("whenever sqlerror exit failure`r`nset heading off feedback off pages 0 lines 400 trimspool on`r`n" + $text + "`r`nexit`r`n")
+    }
+    $oraError = { param($lines) @($lines | Where-Object { $_ -match '^\s*(RMAN|ORA|SP2)-\d+' -and $_ -notmatch 'RMAN-0057[01]|RMAN-00569' } | ForEach-Object { $_.Trim() } | Select-Object -First 3) -join ' / ' }
+
+    # Recovery area: limit, used, reclaimable (bytes) and the free space of its drive.
+    $fraInfo = {
+        $r = & $sql "select 'FRA|' || name || '|' || space_limit || '|' || space_used || '|' || space_reclaimable from v`$recovery_file_dest;"
+        $line = @($r.lines | Where-Object { $_ -match '^FRA\|' } | Select-Object -First 1)
+        if (-not $line.Count) {
+            $e = & $oraError $r.lines
+            return [pscustomobject]@{ error = 'Could not read the recovery area' + $(if ($e) { ': ' + $e } else { '' }) }
+        }
+        $f = $line[0].Trim().Split('|')
+        $drive = $(if ($f[1] -match '^[A-Za-z]:') { $f[1].Substring(0, 2).ToUpper() } else { '' })
+        $free = $null; $size = $null
+        if ($drive) {
+            $d = Get-CimInstance -CimSession $cim -ClassName Win32_LogicalDisk -Filter "DeviceID='$drive'"
+            if ($d) { $free = [double]$d.FreeSpace; $size = [double]$d.Size }
+        }
+        [pscustomobject]@{ path = $f[1]; limit = [double]$f[2]; used = [double]$f[3]; reclaimable = [double]$f[4]; drive = $drive; driveFree = $free; driveSize = $size }
+    }
+
     $list = {
         param($base)
         @(Get-ChildItem -LiteralPath (& $unc $base) -Force | Where-Object { $_.PSIsContainer } | Sort-Object Name | ForEach-Object {
@@ -53,10 +104,29 @@ try {
         }
         if (-not (Test-Path -LiteralPath (& $unc $base) -PathType Container)) { throw "$base does not exist on the VM" }
 
+        $result = [ordered]@{ ok = $true; path = $base }
+
+        # Raise the recovery area limit.
+        if ($env:RM_FRA_GB) {
+            $gbWanted = [int]$env:RM_FRA_GB
+            $fra = & $fraInfo
+            if ($fra.error) { throw $fra.error }
+            $newBytes = [double]$gbWanted * 1GB
+            if ($newBytes -le $fra.limit) { throw ('The new limit (' + $gbWanted + ' GB) must be above the current one (' + ('{0:N1}' -f ($fra.limit / 1GB)) + ' GB)') }
+            if ($null -ne $fra.driveFree -and $newBytes -gt $fra.used + $fra.driveFree) {
+                throw ('Drive ' + $fra.drive + ' cannot hold ' + $gbWanted + ' GB: ' + ('{0:N1}' -f ($fra.used / 1GB)) + ' GB used + ' + ('{0:N1}' -f ($fra.driveFree / 1GB)) + ' GB free')
+            }
+            $r = & $sql "alter system set db_recovery_file_dest_size=${gbWanted}G scope=both;`r`nselect 'DONE' from dual;"
+            $e = & $oraError $r.lines
+            if ($r.exit -ne 0 -or $e -or -not ($r.lines -match '^\s*DONE')) { throw ('Could not change the limit' + $(if ($e) { ': ' + $e } else { ' (exit code ' + $r.exit + ')' })) }
+            $result.fraChanged = 'Recovery area limit raised from ' + ('{0:N0}' -f ($fra.limit / 1GB)) + ' GB to ' + $gbWanted + ' GB'
+        }
+
         $days   = & $list $base
         $latest = @($days | Where-Object { $_.files -gt 0 } | Select-Object -Last 1 | ForEach-Object { $_.name })
-        $result = [ordered]@{ ok = $true; path = $base; latest = $(if ($latest.Count) { $latest[0] } else { '' }) }
+        $result.latest = $(if ($latest.Count) { $latest[0] } else { '' })
 
+        # Delete chosen day folders.
         $want = @(([string]$env:RM_DELETE).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($want.Count) {
             $deleted = @(); $failed = @(); $freed = 0
@@ -80,32 +150,16 @@ try {
 
             # Make RMAN forget the pieces that are gone.
             if ($deleted.Count) {
-                $id  = 'drl-rman-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
-                $cmd = "C:\Windows\Temp\$id.cmd"
-                $rcv = "C:\Windows\Temp\$id.rcv"
-                $out = "C:\Windows\Temp\$id.out"
-                try {
-                    [IO.File]::WriteAllText((& $unc $rcv), "crosscheck backup;`r`ndelete noprompt expired backup;`r`n", [Text.Encoding]::ASCII)
-                    [IO.File]::WriteAllText((& $unc $cmd), "@echo off`r`nrman target / cmdfile=`"$rcv`"`r`necho __EXIT__%ERRORLEVEL%`r`n", [Text.Encoding]::ASCII)
-                    $p = Invoke-CimMethod -CimSession $cim -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "cmd.exe /c $cmd > $out 2>&1"; CurrentDirectory = 'C:\Windows\Temp' }
-                    if ($p.ReturnValue -ne 0) { throw ('Could not start rman (Win32_Process.Create returned ' + $p.ReturnValue + ')') }
-                    for ($i = 0; $i -lt 600 -and (Get-CimInstance -CimSession $cim -ClassName Win32_Process -Filter "ProcessId=$($p.ProcessId)"); $i++) { Start-Sleep -Seconds 1 }
-                    $lines = @(Get-Content -LiteralPath (& $unc $out))
-                }
-                finally {
-                    foreach ($f in $cmd, $rcv, $out) { try { [IO.File]::Delete((& $unc $f)) } catch { } }
-                }
-                $exit = @($lines | Where-Object { $_ -match '^__EXIT__(-?\d+)' } | ForEach-Object { [int]($_ -replace '\D', '') })
-                $errs = @($lines | Where-Object { $_ -match '^\s*(RMAN|ORA)-\d+' -and $_ -notmatch 'RMAN-0057[01]|RMAN-00569' } | ForEach-Object { $_.Trim() } | Select-Object -First 3)
-                $gone = @($lines | Where-Object { $_ -match 'Deleted (\d+) EXPIRED objects' } | ForEach-Object { [int]($_ -replace '\D', '') } | Measure-Object -Sum).Sum
-                $result.rman = $(if (($exit.Count -and $exit[0] -ne 0) -or ($lines -match 'ERROR MESSAGE STACK FOLLOWS')) {
-                        'RMAN crosscheck failed' + $(if ($errs.Count) { ': ' + ($errs -join ' / ') } else { '' })
-                    } else { 'RMAN: ' + [int]$gone + ' expired backup object(s) removed from the catalog' })
-                $result.rmanOk = $result.rman -notmatch 'failed'
+                $r = & $remote 'rman target / cmdfile="{in}"' 'rcv' "crosscheck backup;`r`ndelete noprompt expired backup;`r`n"
+                $e = & $oraError $r.lines
+                $gone = @($r.lines | Where-Object { $_ -match 'Deleted (\d+) EXPIRED objects' } | ForEach-Object { [int]($_ -replace '\D', '') } | Measure-Object -Sum).Sum
+                $result.rmanOk = -not ($r.exit -ne 0 -or ($r.lines -match 'ERROR MESSAGE STACK FOLLOWS'))
+                $result.rman = $(if ($result.rmanOk) { 'RMAN: ' + [int]$gone + ' expired backup object(s) removed from the catalog' } else { 'RMAN crosscheck failed' + $(if ($e) { ': ' + $e } else { '' }) })
             }
             $days = & $list $base
         }
         $result.days = $days
+        $result.fra  = & $fraInfo
         [pscustomobject]$result | ConvertTo-Json -Depth 4 -Compress
     }
     finally {
