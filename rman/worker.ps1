@@ -305,7 +305,7 @@ function Step-RecycleBin($vm) {
     $r = Invoke-VmBatch $vm $batch
     $after = & $free
     $freed = 0
-    foreach ($d in $before.Keys) { if ($after.ContainsKey($d)) { $freed += [Math]::Max(0, $after[$d] - $before[$d]) } }
+    foreach ($d in $before.Keys) { if ($after.ContainsKey($d)) { $freed += [Math]::Max([double]0, [double]($after[$d] - $before[$d])) } }
     $note = 'Emptied on ' + (@($before.Keys | Sort-Object) -join ', ') + ', about ' + ('{0:N1}' -f ($freed / 1GB)) + ' GB freed'
     $left = @($r.lines | Where-Object { $_.Trim() }).Count
     if ($left) { $note += ' (' + $left + ' message(s), some items may be in use)' }
