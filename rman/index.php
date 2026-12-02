@@ -266,6 +266,11 @@ if ($action !== '') {
         echo json_encode(['ok' => false, 'error' => 'Unknown branch']);
         exit();
     }
+    $disabled = array_map('strval', (array) ($config['disabled'] ?? []));
+    if (isset($disabled[$bcode]) && in_array($action, ['disk', 'gg', 'fra', 'backupset', 'detect', 'save'], true)) {
+        echo json_encode(['ok' => false, 'error' => 'Disabled in RMan: ' . $disabled[$bcode]]);
+        exit();
+    }
     $setup = rman_setup();
 
     if ($action === 'disk') {
@@ -437,7 +442,7 @@ if ($action !== '') {
         $skipped  = [];
         $noFolder = [];
         foreach (array_unique(array_map('strval', (array) ($_POST['bcodes'] ?? []))) as $bcode) {
-            if (!isset($connections[$bcode])) {
+            if (!isset($connections[$bcode]) || isset($disabled[$bcode])) {
                 continue;
             }
             if (in_array($statuses[$bcode]['state'] ?? '', ['queued', 'running'], true)) {
@@ -516,6 +521,7 @@ require_once __DIR__ . '/../cards/card_functions.php';
 
 $branches = card_branches_list($conn, $connections);
 $setup    = rman_setup();
+$disabled = array_map('strval', (array) ($config['disabled'] ?? []));
 $vms      = [];
 foreach ($branches as $bcode => $bname) {
     $vms[] = ['bcode' => (string) $bcode, 'name' => $bname, 'ip' => $connections[$bcode]];
@@ -549,7 +555,7 @@ include __DIR__ . '/../header.php';
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <div class="text-xs font-bold uppercase tracking-wider text-slate-500">VMs reached</div>
-            <div class="text-2xl font-bold tabular-nums text-slate-800"><span id="sumReached">0</span><span class="text-sm text-slate-400 font-semibold"> / <?= count($vms) ?></span></div>
+            <div class="text-2xl font-bold tabular-nums text-slate-800"><span id="sumReached">0</span><span class="text-sm text-slate-400 font-semibold"> / <?= count($vms) - count(array_intersect_key($disabled, array_flip(array_column($vms, 'bcode')))) ?></span></div>
         </div>
         <div class="bg-white rounded-xl border border-slate-200 p-4">
             <div class="text-xs font-bold uppercase tracking-wider text-slate-500">Running / queued</div>
@@ -578,6 +584,16 @@ include __DIR__ . '/../header.php';
             </thead>
             <tbody>
                 <?php foreach ($vms as $vm): ?>
+                    <?php if (isset($disabled[$vm['bcode']])): ?>
+                        <tr class="vm-off border-t border-slate-100 align-top bg-slate-50 text-slate-400">
+                            <td class="px-4 py-3">
+                                <div class="font-semibold"><span class="tabular-nums"><?= htmlspecialchars($vm['bcode']) ?></span> <?= htmlspecialchars($vm['name']) ?></div>
+                                <div class="text-xs font-mono"><?= htmlspecialchars($vm['ip']) ?></div>
+                            </td>
+                            <td colspan="4" class="px-3 py-3 text-xs"><span class="inline-block px-2 py-0.5 rounded-md border border-slate-200 bg-white font-semibold text-slate-500">Disabled</span> <?= htmlspecialchars($disabled[$vm['bcode']]) ?> · not contacted and not run (rman/config.php → disabled)</td>
+                        </tr>
+                        <?php continue; ?>
+                    <?php endif; ?>
                     <tr class="vm border-t border-slate-100 align-top" data-bcode="<?= htmlspecialchars($vm['bcode']) ?>">
                         <td class="px-4 py-3">
                             <div class="font-semibold text-slate-900"><span class="text-slate-400 tabular-nums"><?= htmlspecialchars($vm['bcode']) ?></span> <?= htmlspecialchars($vm['name']) ?></div>
