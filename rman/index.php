@@ -22,7 +22,7 @@ function rman_ps_script(string $script, array $env): array
     proc_close($proc);
 
     $start  = strpos($out, '{');
-    $result = $start === false ? null : json_decode(substr($out, $start), true);
+    $result = $start === false ? null : json_decode(substr($out, $start), true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
 
     return is_array($result) ? $result : ['ok' => false, 'error' => trim($err) ?: (trim($out) ?: 'No answer from PowerShell')];
 }
@@ -654,6 +654,16 @@ include __DIR__ . '/../header.php';
             ['recycle', 'Empty recycle bin'],
         ];
         const esc = (s) => $('<span>').text(s == null ? '' : String(s)).html();
+        // A list from the server, also when it came as a single item or nothing.
+        const list = (x) => (x == null ? [] : [].concat(x));
+        // Runs an answer handler; if drawing the answer fails, shows the error in $el instead of
+        // leaving its spinner up forever.
+        const guard = ($el, fn) => (...args) => {
+            try { return fn(...args); } catch (e) {
+                console.error(e);
+                $el.html('<span class="text-red-700 break-words">Could not show the answer: ' + esc(e.message) + '</span>');
+            }
+        };
         const $row = (bcode) => $('.vm[data-bcode="' + bcode + '"]');
         const nameOf = (bcode) => $row(bcode).find('td:first .font-semibold').text().trim();
         let statuses = {};
@@ -664,7 +674,8 @@ include __DIR__ . '/../header.php';
 
         // ---- Drive space ---------------------------------------------------------------------
         function diskHtml(disks) {
-            if (!disks || !disks.length) return '<span class="text-slate-400">No drives</span>';
+            disks = list(disks);
+            if (!disks.length) return '<span class="text-slate-400">No drives</span>';
             return disks.map((d) => {
                 const free = d.size ? d.free / d.size : 0;
                 const tone = free < 0.1 ? 'bg-red-500' : free < 0.2 ? 'bg-amber-500' : 'bg-emerald-500';
@@ -680,18 +691,18 @@ include __DIR__ . '/../header.php';
             const $cell = $row(bcode).find('.vm-disks');
             $cell.html(SPINNER + ' <span class="text-slate-500">Checking…</span>');
             return $.ajax({ url: 'index.php', data: { action: 'disk', bcode }, dataType: 'json', timeout: 90000 })
-                .done((r) => {
+                .done(guard($cell, (r) => {
                     reached[bcode] = !!r.ok;
                     if (r.ok) {
                         $row(bcode).find('.vm-host').text(r.host ? ' · ' + r.host : '');
                         $cell.removeClass('text-slate-400').html(diskHtml(r.disks) + '<div class="vm-fra mt-2 pt-1.5 border-t border-slate-100"></div>');
                         loadFra(bcode);
-                        dbbFolders[bcode] = { list: r.folders || [], error: r.folderError };
+                        dbbFolders[bcode] = { list: list(r.folders), error: r.folderError };
                         renderSetup(bcode);
                     } else {
                         $cell.html('<span class="text-red-700 break-words" title="' + esc(r.error) + '">Not reachable</span> <button type="button" class="vm-why underline text-slate-500">why?</button>').data('error', r.error);
                     }
-                })
+                }))
                 .fail(() => { reached[bcode] = false; $cell.html('<span class="text-red-700">Check failed</span>'); })
                 .always(updateSummary);
         }
@@ -716,14 +727,14 @@ include __DIR__ . '/../header.php';
             const $c = $row(bcode).find('.vm-fra');
             $c.html(SPINNER + ' <span class="text-slate-500">Recovery area…</span>');
             return $.ajax({ url: 'index.php', data: { action: 'fra', bcode }, dataType: 'json', timeout: 120000 })
-                .done((r) => r.ok ? showFra(bcode, r.fra) : $c.html('<span class="text-red-700" title="' + esc(r.error) + '">Recovery area not read</span>'))
+                .done(guard($c, (r) => r.ok ? showFra(bcode, r.fra) : $c.html('<span class="text-red-700" title="' + esc(r.error) + '">Recovery area not read</span>')))
                 .fail(() => $c.html('<span class="text-red-700">Recovery area not read</span>'));
         }
 
         // ---- One-time setup per VM (saved on the server) ------------------------------------
         const ready = (bcode) => {
             const s = setup[bcode];
-            return !!s && !!s.ggsci && !!(s.extracts || []).length && (!s.dbb || (!!s.log && !!s.folder));
+            return !!s && !!s.ggsci && !!list(s.extracts).length && (!s.dbb || (!!s.log && !!s.folder));
         };
 
         function renderSetup(bcode) {
@@ -745,7 +756,7 @@ include __DIR__ . '/../header.php';
                     <select class="vm-folder-select mt-0.5 w-full rounded-md border ${s.folder ? 'border-slate-300' : 'border-amber-400'} bg-white px-2 py-1 text-xs">${opts}</select>
                     ${found.error ? '<div class="mt-1 text-red-700 break-words">' + esc(found.error) + '</div>' : ''}`;
             }
-            const ex = (s.extracts || []);
+            const ex = list(s.extracts);
             $cell.html(`${clean}
                 <div class="mt-2 font-mono text-slate-500 truncate" title="GoldenGate folder">${esc(s.ggsci || 'GoldenGate not found')}</div>
                 <div class="flex items-center justify-between gap-2">
@@ -776,17 +787,17 @@ include __DIR__ . '/../header.php';
             const $cell = $row(bcode).find('.vm-setup');
             $cell.html(SPINNER + ' <span class="text-slate-500">Detecting…</span>');
             return $.ajax({ url: 'index.php', method: 'POST', data: { action: 'detect', bcode }, dataType: 'json', timeout: 120000 })
-                .done((r) => {
+                .done(guard($cell, (r) => {
                     if (!r.ok) {
                         renderSetup(bcode);
                         $cell.append('<div class="mt-1 text-red-700 break-words">' + esc(r.error) + '</div>');
                         return;
                     }
                     setup[bcode] = r.setup;
-                    if (r.detected && r.detected.dbb) dbbFolders[bcode] = { list: [r.detected.log].concat(r.detected.folders || []).filter(Boolean), error: null };
+                    if (r.detected && r.detected.dbb) dbbFolders[bcode] = { list: [r.detected.log].concat(list(r.detected.folders)).filter(Boolean), error: null };
                     renderSetup(bcode);
                     if (!quiet) toast(r.ready, esc(nameOf(bcode)) + (r.ready ? ': setup saved' : ': saved, but choose ' + (!r.setup.folder && r.setup.dbb ? 'the branch folder' : 'the extracts')));
-                })
+                }))
                 .fail(() => { renderSetup(bcode); toast(false, 'Detect failed for ' + esc(nameOf(bcode))); });
         }
 
@@ -820,23 +831,23 @@ include __DIR__ . '/../header.php';
             const $cell = $('<td colspan="5" class="px-4 pb-4"></td>').html('<div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-500">' + SPINNER + ' Reading ggsci info all on the VM…</div>');
             $('<tr class="vm-gg-row"></tr>').attr('data-bcode', bcode).append($cell).insertAfter($r);
             $.ajax({ url: 'index.php', data: { action: 'gg', bcode }, dataType: 'json', timeout: 90000 })
-                .done((g) => {
+                .done(guard($cell, (g) => {
                     if (!g.ok) return $cell.find('div').html('<span class="text-red-700 break-words">' + esc(g.error) + '</span>');
                     if (g.ggError) return $cell.find('div').html('<span class="text-red-700 break-words">' + esc(g.ggError) + '</span>');
-                    const saved = (setup[bcode] || {}).extracts || [];
-                    const items = (g.extracts || []).map((x) => {
+                    const saved = list((setup[bcode] || {}).extracts);
+                    const items = list(g.extracts).map((x) => {
                         const tone = x.status === 'RUNNING' ? 'text-emerald-700' : 'text-red-700';
                         return `<label class="flex items-center gap-2 py-1"><input type="checkbox" class="gg-x" value="${esc(x.name)}"${saved.includes(x.name) ? ' checked' : ''}>
                             <span class="font-mono font-semibold text-slate-800">${esc(x.name)}</span><span class="${tone}">${esc(x.status)}</span>
                             <span class="text-slate-400">last checkpoint ${esc(x.sinceCheckpoint || '?')} ago</span></label>`;
                     }).join('');
-                    const missing = saved.filter((n) => !(g.extracts || []).some((x) => x.name === n));
+                    const missing = saved.filter((n) => !list(g.extracts).some((x) => x.name === n));
                     $cell.find('div').removeClass('text-slate-500').html(`
                         <div class="mb-2 text-slate-700">Manager: <span class="font-semibold ${g.manager === 'RUNNING' ? 'text-emerald-700' : 'text-red-700'}">${esc(g.manager)}</span>. Tick the extracts that must be RUNNING before the backup; unticked ones are not checked.</div>
                         ${items || '<p class="text-red-700">No extracts in info all.</p>'}
                         ${missing.length ? '<p class="mt-1 text-amber-700">Saved but no longer in info all: ' + esc(missing.join(', ')) + '</p>' : ''}
                         <button type="button" class="gg-save mt-3 px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 font-semibold text-white">Save</button>`);
-                })
+                }))
                 .fail(() => $cell.find('div').html('<span class="text-red-700">Could not read GoldenGate on the VM</span>'));
         });
 
@@ -852,7 +863,7 @@ include __DIR__ . '/../header.php';
 
         // ---- Old backup sets (optional, chosen by hand) -----------------------------------------------
         function bsHtml(bcode, r) {
-            const days = [].concat(r.days || []);
+            const days = list(r.days);
             const rows = days.map((d) => {
                 const latest = d.name === r.latest;
                 return `<tr class="border-t border-slate-200">
@@ -897,7 +908,7 @@ include __DIR__ . '/../header.php';
             const post = !!data;
             $box.html(SPINNER + (post && data.fraGb ? ' Raising the recovery area limit on the VM…' : post ? ' Deleting and running RMAN crosscheck on the VM…' : ' Reading the backup sets on the VM…'));
             return $.ajax({ url: 'index.php', method: post ? 'POST' : 'GET', data: Object.assign({ action: 'backupset', bcode }, data || {}), dataType: 'json', timeout: post ? 900000 : 120000 })
-                .done((r) => {
+                .done(guard($box, (r) => {
                     if (!r.ok) {
                         $box.html('<span class="text-red-700 break-words">' + esc(r.error) + '</span>');
                         return;
@@ -908,11 +919,11 @@ include __DIR__ . '/../header.php';
                     if (post && data.fraGb) {
                         toast(true, esc(nameOf(bcode)) + ': ' + esc(r.fraChanged || 'limit changed'));
                     } else if (post) {
-                        const msg = (r.deleted || []).length + ' day(s) deleted, ' + gb(r.freed || 0) + ' freed' + (r.rman ? ' · ' + r.rman : '');
-                        toast(!(r.failed || []).length && r.rmanOk !== false, esc(nameOf(bcode)) + ': ' + esc(msg) + ((r.failed || []).length ? ' · not deleted: ' + esc(r.failed.join(', ')) : ''));
+                        const msg = list(r.deleted).length + ' day(s) deleted, ' + gb(r.freed || 0) + ' freed' + (r.rman ? ' · ' + r.rman : '');
+                        toast(!list(r.failed).length && r.rmanOk !== false, esc(nameOf(bcode)) + ': ' + esc(msg) + (list(r.failed).length ? ' · not deleted: ' + esc(list(r.failed).join(', ')) : ''));
                         checkDisk(bcode);
                     }
-                })
+                }))
                 .fail(() => $box.html('<span class="text-red-700">Could not reach the backup sets on the VM</span>'));
         }
 
@@ -991,8 +1002,8 @@ include __DIR__ . '/../header.php';
         };
         const freed = (st) => {
             const before = {}, out = [];
-            (st.diskBefore || []).forEach((d) => { before[d.drive] = d.free; });
-            (st.diskAfter || []).forEach((d) => {
+            list(st.diskBefore).forEach((d) => { before[d.drive] = d.free; });
+            list(st.diskAfter).forEach((d) => {
                 if (d.drive in before) {
                     const diff = d.free - before[d.drive];
                     if (Math.abs(diff) >= 107374182) out.push(esc(d.drive) + ' ' + (diff > 0 ? '+' : '−') + gb(Math.abs(diff)));
@@ -1003,7 +1014,7 @@ include __DIR__ . '/../header.php';
 
         function runHtml(st) {
             const [label, cls] = STATE[st.state] || [st.state, 'bg-slate-50 text-slate-600 border-slate-200'];
-            const steps = st.steps && st.steps.length ? st.steps : STEPS.map(([key, name]) => ({ key, name, state: 'pending' }));
+            const steps = list(st.steps).length ? list(st.steps) : STEPS.map(([key, name]) => ({ key, name, state: 'pending' }));
             const dots = steps.map((s) => `<span class="inline-block h-2 w-6 rounded-full ${DOT[s.state] || DOT.pending}" title="${esc(s.name + (s.note ? ': ' + s.note : ''))}"></span>`).join('');
             const current = steps.find((s) => s.state === 'running');
             let when = '';
@@ -1026,7 +1037,8 @@ include __DIR__ . '/../header.php';
                 const prev = statuses[bcode];
                 const $r = $row(bcode);
                 if (!$r.length) return;
-                $r.find('.vm-run').removeClass('text-slate-400').html(runHtml(st));
+                const $run = $r.find('.vm-run').removeClass('text-slate-400');
+                guard($run, () => $run.html(runHtml(st)))();
                 const active = st.state === 'queued' || st.state === 'running';
                 // A run that just finished freed space: read it again.
                 if (prev && (prev.state === 'running') && !active) checkDisk(bcode);
