@@ -168,13 +168,21 @@ function rman_all_statuses(): array
 
     $pids = rman_running_pids();
     foreach ($active as $bcode) {
-        $st      = $out[$bcode];
-        $pidFile = __DIR__ . '/data/job-' . ($st['job'] ?? '') . '.pid';
-        $pid     = (int) @file_get_contents($pidFile);
-        // Right after queueing the pid file may not be written yet. (File times, not the times in the
+        $st = $out[$bcode];
+        // A running VM is alive while its own worker runs; a queued one while any worker of its job runs
+        // (a job has one pid file per worker: job-<id>-<pid>.pid; older jobs: job-<id>.pid).
+        $jobPids = [];
+        foreach (glob(__DIR__ . '/data/job-' . ($st['job'] ?? '') . '*.pid') ?: [] as $pidFile) {
+            $jobPids[] = (int) @file_get_contents($pidFile);
+        }
+        if (($st['state'] ?? '') === 'running' && !empty($st['pid'])) {
+            $jobPids = [(int) $st['pid']];
+        }
+        $alive = (bool) array_filter($jobPids, fn($p) => $p && isset($pids[$p]));
+        // Right after queueing the pid files may not be written yet. (File times, not the times in the
         // status, which come from the worker's clock and PHP's timezone setting.)
         $young = (int) @filemtime(rman_status_file($bcode)) > time() - 30;
-        if ($pid ? isset($pids[$pid]) : $young) {
+        if ($alive || (!$jobPids && $young)) {
             continue;
         }
         $st = rman_read_status($bcode) ?? $st; // the worker may have just finished it
@@ -209,7 +217,7 @@ function rman_all_statuses(): array
 //   POST action=backupset bcode=.. fraGb=n    raise the recovery area limit (db_recovery_file_dest_size) to n GB
 //   POST action=detect bcode=..               find the VM's DBB, log folder, GoldenGate and extracts; save them
 //   POST action=save bcode=.. folder=.. | extracts[]=..   change the branch folder or the extracts
-//   POST action=run    bcodes[]=..            queue a run on these VMs (one worker, one VM at a time)
+//   POST action=run    bcodes[]=..            queue a run on these VMs (config parallel = how many VMs at once)
 //   POST action=cancel [bcode=..]             cancel queued (not yet started) VMs
 $action = (string) ($_POST['action'] ?? $_GET['action'] ?? '');
 if ($action !== '') {
@@ -476,19 +484,31 @@ if ($action !== '') {
             ]);
         }
 
-        $r = rman_launch([
-            'id'       => $id,
-            'by'       => $by,
-            'user'     => (string) ($config['user'] ?? ''),
-            'password' => (string) ($config['password'] ?? ''),
-            'keepExt'  => array_values(array_map('strtolower', (array) ($config['keep_ext'] ?? ['.dbf', '.ctl', '.ora']))),
-            'drives'   => array_values((array) ($config['drives'] ?? ['C:', 'E:'])),
-            'dataDir'  => str_replace('/', '\\', $dataDir),
-            'vms'      => $vms,
-        ]);
-
-        if ($r['ok']) {
-            file_put_contents($dataDir . '/job-' . $id . '.pid', (string) $r['pid']);
+        // Several workers share the job, each taking the next VM nobody has claimed yet.
+        $workers = max(1, min(count($vms), (int) ($config['parallel'] ?? 4)));
+        $started = 0;
+        $r       = ['ok' => false, 'error' => 'No worker started'];
+        for ($w = 0; $w < $workers; $w++) {
+            $one = rman_launch([
+                'id'       => $id,
+                'by'       => $by,
+                'user'     => (string) ($config['user'] ?? ''),
+                'password' => (string) ($config['password'] ?? ''),
+                'keepExt'  => array_values(array_map('strtolower', (array) ($config['keep_ext'] ?? ['.dbf', '.ctl', '.ora']))),
+                'drives'   => array_values((array) ($config['drives'] ?? ['C:', 'E:'])),
+                'dataDir'  => str_replace('/', '\\', $dataDir),
+                // Workers start at different VMs of the list, so they do not all try the same one first.
+                'vms'      => array_merge(array_slice($vms, $w), array_slice($vms, 0, $w)),
+            ]);
+            if (!$one['ok']) {
+                $r = $one;
+                break;
+            }
+            file_put_contents($dataDir . '/job-' . $id . '-' . $one['pid'] . '.pid', (string) $one['pid']);
+            $started++;
+        }
+        if ($started) {
+            $r = ['ok' => true];
         } else {
             foreach ($vms as $vm) {
                 $st = rman_read_status($vm['bcode']);
@@ -502,7 +522,7 @@ if ($action !== '') {
         }
         flock($lock, LOCK_UN);
         echo json_encode($r['ok']
-            ? ['ok' => true, 'queued' => array_column($vms, 'bcode'), 'skipped' => $skipped, 'noFolder' => $noFolder]
+            ? ['ok' => true, 'queued' => array_column($vms, 'bcode'), 'skipped' => $skipped, 'noFolder' => $noFolder, 'parallel' => $started]
             : ['ok' => false, 'error' => $r['error']]);
         exit();
     }
@@ -622,6 +642,7 @@ include __DIR__ . '/../header.php';
     $(function() {
         const SPINNER = '<span class="spinner" aria-hidden="true"></span>';
         const CONFIGURED = <?= $config ? 'true' : 'false' ?>;
+        const PARALLEL = <?= max(1, (int) ($config['parallel'] ?? 4)) ?>;
         const setup = <?= json_encode((object) $setup) ?>; // bcode -> {dbb, log, folder, ggsci, extracts}
         const dbbFolders = {}; // bcode -> subfolders of its DBB, from the space check
         const STEPS = [
@@ -1034,7 +1055,7 @@ include __DIR__ . '/../header.php';
         function queueRun(bcodes) {
             return $.ajax({ url: 'index.php', method: 'POST', data: { action: 'run', bcodes }, dataType: 'json', traditional: false })
                 .done((r) => {
-                    if (r.ok) toast(true, r.queued.length === 1 ? 'Started on ' + esc(nameOf(r.queued[0])) : r.queued.length + ' VMs queued, one at a time' + (r.skipped.length ? ' (' + r.skipped.length + ' already busy)' : '') + (r.noFolder && r.noFolder.length ? ' · ' + r.noFolder.length + ' skipped: setup not done' : ''));
+                    if (r.ok) toast(true, r.queued.length === 1 ? 'Started on ' + esc(nameOf(r.queued[0])) : r.queued.length + ' VMs queued, ' + (r.parallel || 1) + ' at a time' + (r.skipped.length ? ' (' + r.skipped.length + ' already busy)' : '') + (r.noFolder && r.noFolder.length ? ' · ' + r.noFolder.length + ' skipped: setup not done' : ''));
                     else toast(false, esc(r.error));
                 })
                 .fail(() => toast(false, 'Could not start the run'))
@@ -1051,7 +1072,7 @@ include __DIR__ . '/../header.php';
             const all = $('.vm').map((_, el) => String($(el).data('bcode'))).get()
                 .filter((b) => ready(b) && (!statuses[b] || !['queued', 'running'].includes(statuses[b].state)));
             if (!all.length) return toast(false, 'No VM is ready: finish the setup (branch folder and extracts), or every VM is already busy');
-            if (!confirm('Run RMan on ' + all.length + ' VMs, one after another?\n\n(Only VMs whose setup is done.)\n\nOn each: old files (before yesterday) in E:\\DBB\\log and its branch folder are deleted, then the RMAN backup, switch logfile, delete obsolete and emptying the recycle bin run.')) return;
+            if (!confirm('Run RMan on ' + all.length + ' VMs, ' + PARALLEL + ' at a time?\n\n(Only VMs whose setup is done.)\n\nOn each: old files (before yesterday) in E:\\DBB\\log and its branch folder are deleted, then the RMAN backup, switch logfile, delete obsolete and emptying the recycle bin run.')) return;
             const $btn = $(this).prop('disabled', true);
             queueRun(all).always(() => $btn.prop('disabled', !CONFIGURED));
         });

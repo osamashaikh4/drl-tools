@@ -9,6 +9,8 @@ return [
     'drives'    => ['C:', 'D:', 'E:'],     // drives whose space is shown (when the VM has them)
     // Never deleted by step 1, whatever their date (Oracle data, control and parameter files).
     'keep_ext'  => ['.dbf', '.ctl', '.ora'],
+    // Run all: how many VMs run at the same time (each backup works on its own VM's disks).
+    'parallel'  => 6,
     // Branches left out of RMan (not contacted, cannot be run), with the reason shown on the page.
     'disabled'  => [
         // '16' => 'Branch closed',

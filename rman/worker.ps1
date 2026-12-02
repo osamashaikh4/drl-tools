@@ -1,4 +1,5 @@
-# RMan worker: runs the maintenance steps on one or more DB VMs, one VM after another.
+# RMan worker: runs the maintenance steps on one or more DB VMs, one VM after another. Run all starts
+# several workers on the same job (config 'parallel'); they share the VMs through claim files.
 #
 # The DB VMs (Windows Server 2008 R2) are reached without WinRM: programs are started with WMI over
 # DCOM (Win32_Process.Create) and files are read and written over the admin shares (\\ip\C$, \\ip\E$).
@@ -389,17 +390,25 @@ function Invoke-Vm($vmInfo) {
 
 # ---- Main: the VMs of the job, in order; a VM no longer queued for this job (cancelled) is skipped.
 
+# Several workers may share one job (parallel runs): each VM is claimed by creating data\claim-<job>-<bcode>
+# (CreateNew fails when another worker has it), so every VM runs once. The claim is dropped after the
+# run; by then the VM's status is no longer "queued", so no other worker takes it again.
 try {
     foreach ($vmInfo in @($cfg.vms)) {
-        $cur = Read-Status $vmInfo.bcode
-        if ($cur -and $cur.state -eq 'queued' -and $cur.job -eq $cfg.id) {
-            Invoke-Vm $vmInfo
+        $claim = Join-Path $dataDir ('claim-' + $cfg.id + '-' + $vmInfo.bcode)
+        try { $fs = [IO.File]::Open($claim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write); $fs.Dispose() } catch { continue }
+        try {
+            $cur = Read-Status $vmInfo.bcode
+            if ($cur -and $cur.state -eq 'queued' -and $cur.job -eq $cfg.id) {
+                Invoke-Vm $vmInfo
+            }
         }
+        finally { Remove-Item -LiteralPath $claim -Force -ErrorAction SilentlyContinue }
     }
 }
 catch {
     [IO.File]::AppendAllText((Join-Path $dataDir 'worker-error.log'), (Now) + ' job ' + $cfg.id + ': ' + $_.Exception.Message + "`r`n", $utf8)
 }
 finally {
-    Remove-Item -LiteralPath (Join-Path $dataDir ('job-' + $cfg.id + '.pid')) -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $dataDir ('job-' + $cfg.id + '-' + $PID + '.pid')) -Force -ErrorAction SilentlyContinue
 }
