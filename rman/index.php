@@ -203,6 +203,7 @@ function rman_all_statuses(): array
 //   GET  ?action=log&bcode=..&offset=n        a VM's run log from byte n
 //   GET  ?action=disk&bcode=..                free space of the VM's drives and its DBB subfolders
 //   GET  ?action=gg&bcode=..                  the VM's GoldenGate manager and extracts (ggsci info all)
+//   GET  ?action=fra&bcode=..                 the VM's recovery area: db_recovery_file_dest_size and use
 //   GET  ?action=backupset&bcode=..           day folders of the VM's flash_recovery_area\<DB>\BACKUPSET
 //   POST action=backupset bcode=.. days[]=..  delete those day folders (never the latest backup), then rman crosscheck
 //   POST action=backupset bcode=.. fraGb=n    raise the recovery area limit (db_recovery_file_dest_size) to n GB
@@ -260,7 +261,7 @@ if ($action !== '') {
         'RM_USER' => (string) ($config['user'] ?? ''),
         'RM_PASS' => (string) ($config['password'] ?? ''),
     ] : null;
-    if (in_array($action, ['disk', 'gg', 'backupset', 'detect', 'save'], true) && $vmEnv === null) {
+    if (in_array($action, ['disk', 'gg', 'fra', 'backupset', 'detect', 'save'], true) && $vmEnv === null) {
         http_response_code(400);
         echo json_encode(['ok' => false, 'error' => 'Unknown branch']);
         exit();
@@ -279,6 +280,12 @@ if ($action !== '') {
 
     if ($action === 'gg') {
         echo json_encode(rman_ps_script('detect.ps1', $vmEnv + ['RM_GGSCI' => (string) ($setup[$bcode]['ggsci'] ?? '')]));
+        exit();
+    }
+
+    // The VM's recovery area size (db_recovery_file_dest_size) and use, for its table row.
+    if ($action === 'fra') {
+        echo json_encode(rman_ps_script('backupset.ps1', $vmEnv + ['RM_MODE' => 'fra', 'RM_BACKUPSET' => '', 'RM_DELETE' => '', 'RM_FRA_GB' => '']));
         exit();
     }
 
@@ -636,7 +643,8 @@ include __DIR__ . '/../header.php';
                     reached[bcode] = !!r.ok;
                     if (r.ok) {
                         $row(bcode).find('.vm-host').text(r.host ? ' · ' + r.host : '');
-                        $cell.removeClass('text-slate-400').html(diskHtml(r.disks));
+                        $cell.removeClass('text-slate-400').html(diskHtml(r.disks) + '<div class="vm-fra mt-2 pt-1.5 border-t border-slate-100"></div>');
+                        loadFra(bcode);
                         dbbFolders[bcode] = { list: r.folders || [], error: r.folderError };
                         renderSetup(bcode);
                     } else {
@@ -645,6 +653,30 @@ include __DIR__ . '/../header.php';
                 })
                 .fail(() => { reached[bcode] = false; $cell.html('<span class="text-red-700">Check failed</span>'); })
                 .always(updateSummary);
+        }
+
+        // Recovery area (db_recovery_file_dest_size and use) under the drives.
+        function fraRowHtml(f) {
+            if (!f || f.error || !f.limit) return '<span class="text-red-700 break-words" title="' + esc(f && f.error) + '">Recovery area not read</span>';
+            const pct = f.used / f.limit;
+            const tone = pct > 0.9 ? 'bg-red-500' : pct > 0.75 ? 'bg-amber-500' : 'bg-emerald-500';
+            const text = pct > 0.9 ? 'text-red-700 font-semibold' : 'text-slate-600';
+            return `<div class="flex justify-between gap-2" title="${esc(f.path)} · ${gb(f.reclaimable)} reclaimable">
+                    <span class="font-semibold text-slate-700">Recovery area</span><span class="${text} tabular-nums">${gb(f.used)} of ${Math.round(f.limit / 1073741824)}G</span></div>
+                <div class="h-1.5 rounded-full bg-slate-100 overflow-hidden"><div class="h-full ${tone} progress-bar" style="transform:scaleX(${Math.min(1, pct).toFixed(3)})"></div></div>
+                <div class="mt-0.5 font-mono text-[11px] text-slate-500">db_recovery_file_dest_size = ${Math.round(f.limit / 1073741824)}G</div>`;
+        }
+
+        function showFra(bcode, f) {
+            $row(bcode).find('.vm-fra').html(fraRowHtml(f));
+        }
+
+        function loadFra(bcode) {
+            const $c = $row(bcode).find('.vm-fra');
+            $c.html(SPINNER + ' <span class="text-slate-500">Recovery area…</span>');
+            return $.ajax({ url: 'index.php', data: { action: 'fra', bcode }, dataType: 'json', timeout: 120000 })
+                .done((r) => r.ok ? showFra(bcode, r.fra) : $c.html('<span class="text-red-700" title="' + esc(r.error) + '">Recovery area not read</span>'))
+                .fail(() => $c.html('<span class="text-red-700">Recovery area not read</span>'));
         }
 
         // ---- One-time setup per VM (saved on the server) ------------------------------------
@@ -830,6 +862,7 @@ include __DIR__ . '/../header.php';
                         return;
                     }
                     if (setup[bcode]) setup[bcode].backupset = r.path;
+                    if (r.fra) showFra(bcode, r.fra);
                     $box.html(bsHtml(bcode, r));
                     if (post && data.fraGb) {
                         toast(true, esc(nameOf(bcode)) + ': ' + esc(r.fraChanged || 'limit changed'));

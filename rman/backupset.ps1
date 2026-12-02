@@ -10,6 +10,7 @@
 #   RM_BACKUPSET               BACKUPSET folder already saved for the VM ('' = find it)
 #   RM_DELETE                  day folders to delete, comma separated ('' = none)
 #   RM_FRA_GB                  new recovery area limit in GB ('' = leave it)
+#   RM_MODE                    'fra' = only read the recovery area (no backup set listing)
 $ErrorActionPreference = 'Stop'
 
 try {
@@ -92,6 +93,12 @@ try {
             })
     }
     try {
+        # Only the recovery area (for the table row).
+        if ($env:RM_MODE -eq 'fra') {
+            [pscustomobject]@{ ok = $true; fra = (& $fraInfo) } | ConvertTo-Json -Depth 4 -Compress
+            return
+        }
+
         $base = $env:RM_BACKUPSET
         if (-not $base) {
             $drives = @(Get-CimInstance -CimSession $cim -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { $_.DeviceID.Substring(0, 1) })
