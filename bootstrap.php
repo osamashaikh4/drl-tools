@@ -103,8 +103,9 @@ if (($user = current_user()) !== null && ($USERS[$user]['tools'] !== '*' || !emp
 }
 unset($user, $key, $shared);
 
-// Page description shown in a tooltip on an ⓘ icon next to the page title (on hover, keyboard focus or tap):
-//   <h1 class="... flex items-center gap-2">Title <?= info_tip_start() ?>description HTML<?= info_tip_end() ?></h1>
+// Page description shown in a tooltip on an ⓘ icon next to the page title (on hover, keyboard focus or tap).
+// In the h1 (with "flex items-center gap-2"), after the title: echo info_tip_start(), the description HTML,
+// then echo info_tip_end().
 function info_tip_start(string $label = 'About this page'): string
 {
     static $n = 0;
