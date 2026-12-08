@@ -5,7 +5,8 @@
     const progressEl = document.getElementById('progress');
     const progressTrack = document.getElementById('progressTrack');
     const progressBar = document.getElementById('progressBar');
-    const resultsBody = document.getElementById('resultsBody');
+    const serverRows = Array.from(document.querySelectorAll('#serverResultsBody tr'));
+    const runServerBtn = document.getElementById('runServerCheck');
     const modal = document.getElementById('resultModal');
     const modalTitle = document.getElementById('modalTitle');
     const modalBody = document.getElementById('modalBody');
@@ -55,6 +56,20 @@
         return `<span class="${cls}">${local} / ${branch}</span>`;
     }
 
+    // Branch rows compare one branch with 253 (the branch is the source); server rows compare 253
+    // with 201 / 237 (253 is the source). These say which one a row or fill button is about.
+    function targetParams(el) {
+        return el.dataset.server ? { server: el.dataset.server } : { bcode: el.dataset.bcode };
+    }
+
+    function targetLabel(el) {
+        return el.dataset.server ? `server ${el.dataset.server}` : `branch ${el.dataset.bcode}`;
+    }
+
+    function targetAttrs(el) {
+        return el.dataset.server ? `data-server="${el.dataset.server}"` : `data-bcode="${el.dataset.bcode}"`;
+    }
+
     const SPINNER = '<span class="spinner" aria-hidden="true"></span>';
 
     // Results arrive one row at a time; fade the new values in so they don't just pop.
@@ -65,7 +80,7 @@
     }
 
     async function checkBranch(row) {
-        const bcode = row.dataset.bcode;
+        const isServer = !!row.dataset.server;
         const statusCell = row.querySelector('.status-cell');
         const piCell = row.querySelector('.pi-cell');
         const pbCell = row.querySelector('.pb-cell');
@@ -80,7 +95,7 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: new URLSearchParams({
-                    bcode: bcode,
+                    ...targetParams(row),
                     pfrom: document.getElementById('pfrom').value,
                     pto: document.getElementById('pto').value,
                 }),
@@ -92,7 +107,7 @@
                 statusCell.className = 'px-4 py-2.5 status-cell text-red-600 font-semibold';
                 statusCell.title = data.error || '';
                 piCell.innerHTML = pbCell.innerHTML = pcCell.innerHTML = '&mdash;';
-                actionCell.innerHTML = '';
+                showRowError(actionCell, isServer ? data.error : '');
                 return;
             }
 
@@ -100,7 +115,7 @@
                 statusCell.textContent = 'Error';
                 statusCell.className = 'px-4 py-2.5 status-cell text-red-600 font-semibold';
                 statusCell.title = data.error;
-                actionCell.innerHTML = '';
+                showRowError(actionCell, isServer ? data.error : '');
                 return;
             }
 
@@ -108,29 +123,35 @@
             statusCell.className = 'px-4 py-2.5 status-cell text-emerald-600 font-semibold';
             statusCell.title = '';
 
-            // A deficit only exists when 253 has fewer rows than the branch.
-            // If 253 has the same or more, there is nothing to fill.
-            const piDeficit = data.local.p_investigations < data.branch.p_investigations;
-            const pbDeficit = data.local.pbilling < data.branch.pbilling;
-            const pcDeficit = data.local.PBCANCEL < data.branch.PBCANCEL;
+            // A deficit only exists when the destination has fewer rows than the source: 253 for a
+            // branch row (the branch is the source), 201 / 237 for a server row (253 is the source).
+            // If the destination has the same or more, there is nothing to fill.
+            const other = isServer ? data.remote : data.branch;
+            const src = isServer ? data.local : data.branch;
+            const dst = isServer ? data.remote : data.local;
+            const piDeficit = dst.p_investigations < src.p_investigations;
+            const pbDeficit = dst.pbilling < src.pbilling;
+            const pcDeficit = dst.PBCANCEL < src.PBCANCEL;
 
-            piCell.innerHTML = fmtCount(data.local.p_investigations, data.branch.p_investigations, piDeficit);
-            pbCell.innerHTML = fmtCount(data.local.pbilling, data.branch.pbilling, pbDeficit);
-            pcCell.innerHTML = fmtCount(data.local.PBCANCEL, data.branch.PBCANCEL, pcDeficit);
+            // Always shown as 253 / other side, as the column headers say.
+            piCell.innerHTML = fmtCount(data.local.p_investigations, other.p_investigations, piDeficit);
+            pbCell.innerHTML = fmtCount(data.local.pbilling, other.pbilling, pbDeficit);
+            pcCell.innerHTML = fmtCount(data.local.PBCANCEL, other.PBCANCEL, pcDeficit);
 
             let actions = '';
             // PBILLING is filled by Group A, so a billing shortfall offers it too.
             if (piDeficit || pbDeficit) {
-                actions += `<button class="fill-btn text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 px-2.5 py-1 rounded mr-1" data-bcode="${bcode}" data-group="A">Fill Group A</button>`;
+                actions += `<button class="fill-btn text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 px-2.5 py-1 rounded mr-1" ${targetAttrs(row)} data-group="A">Fill Group A</button>`;
             }
             if (pcDeficit) {
-                actions += `<button class="fill-btn text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 px-2.5 py-1 rounded" data-bcode="${bcode}" data-group="B">Fill Group B</button>`;
+                actions += `<button class="fill-btn text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 px-2.5 py-1 rounded" ${targetAttrs(row)} data-group="B">Fill Group B</button>`;
             }
-            const allEqual = data.local.p_investigations === data.branch.p_investigations
-                && data.local.pbilling === data.branch.pbilling
-                && data.local.PBCANCEL === data.branch.PBCANCEL;
+            const allEqual = data.local.p_investigations === other.p_investigations
+                && data.local.pbilling === other.pbilling
+                && data.local.PBCANCEL === other.PBCANCEL;
+            const biggerSide = isServer ? row.dataset.server : '253';
             actionCell.innerHTML = actions
-                || `<span class="text-xs text-slate-400">${allEqual ? 'In sync' : 'No deficit (253 has more)'}</span>`;
+                || `<span class="text-xs text-slate-400">${allEqual ? 'In sync' : `No deficit (${biggerSide} has more)`}</span>`;
         } catch (err) {
             statusCell.textContent = 'Error';
             statusCell.className = 'px-4 py-2.5 status-cell text-red-600 font-semibold';
@@ -139,6 +160,16 @@
         } finally {
             reveal(row);
         }
+    }
+
+    // Server rows show the reason in full (e.g. the missing database link and the SQL to create it).
+    function showRowError(cell, message) {
+        cell.innerHTML = '';
+        if (!message) return;
+        const span = document.createElement('span');
+        span.className = 'block text-xs text-red-600 whitespace-pre-wrap break-words max-w-md';
+        span.textContent = message;
+        cell.appendChild(span);
     }
 
     let hideBarTimer;
@@ -170,17 +201,24 @@
 
     runBtn.addEventListener('click', runAll);
 
-    resultsBody.addEventListener('click', async (e) => {
+    runServerBtn.addEventListener('click', async () => {
+        runServerBtn.disabled = true;
+        await Promise.all(serverRows.map(checkBranch));
+        runServerBtn.disabled = false;
+    });
+
+    document.addEventListener('click', async (e) => {
         const btn = e.target.closest('.fill-btn');
         if (!btn) return;
 
-        const bcode = btn.dataset.bcode;
+        const label = targetLabel(btn);
+        const destination = btn.dataset.server ? `server ${btn.dataset.server} (over 253's database link)` : '253';
         const group = btn.dataset.group;
         const dryRun = document.getElementById('dryrun').checked;
         const tables = window.FILL_GROUPS[group];
 
         // A dry run writes nothing, so it needs no confirmation.
-        if (!dryRun && !confirm(`Fill Group ${group} (${tables.join(', ')}) for branch ${bcode}?\n\nThis will INSERT the missing rows into these tables on 253.`)) {
+        if (!dryRun && !confirm(`Fill Group ${group} (${tables.join(', ')}) for ${label}?\n\nThis will INSERT the missing rows into these tables on ${destination}.`)) {
             return;
         }
 
@@ -213,18 +251,18 @@
             if (modalOpenAndScrolled) modalBody.scrollTop = scroll;
         };
 
-        render(`${verb} — branch ${bcode}`);
+        render(`${verb} — ${label}`);
 
         for (const s of state) {
             s.line = 'running…';
-            render(`${verb} — branch ${bcode}`);
+            render(`${verb} — ${label}`);
 
             try {
                 const resp = await fetch('fill.php', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                     body: new URLSearchParams({
-                        bcode: bcode,
+                        ...targetParams(btn),
                         group: group,
                         table: s.table,
                         dryrun: dryRun ? '1' : '0',
@@ -244,7 +282,7 @@
 
                 if (!data.ok) {
                     s.line = `FAILED after ${data.seconds}s — ${data.error}`;
-                    render(`${verb} failed — branch ${bcode}`, 'error');
+                    render(`${verb} failed — ${label}`, 'error');
                     btn.disabled = false;
                     btn.textContent = originalText;
                     return;
@@ -255,7 +293,7 @@
                 s.omitted = data.insertsOmitted || 0;
                 if (!s.sql) {
                     s.line = `no missing EMRs, nothing to check (${data.seconds}s)`;
-                    render(`${verb} — branch ${bcode}`);
+                    render(`${verb} — ${label}`);
                     continue;
                 }
 
@@ -266,23 +304,23 @@
                         + ` — ${data.found} found in ${data.seconds}s`;
             } catch (err) {
                 s.line = `FAILED — ${err.message}`;
-                render(`${verb} failed — branch ${bcode}`, 'error');
+                render(`${verb} failed — ${label}`, 'error');
                 btn.disabled = false;
                 btn.textContent = originalText;
                 return;
             }
 
-            render(`${verb} — branch ${bcode}`);
+            render(`${verb} — ${label}`);
         }
 
         if (dryRun) {
-            render(`Dry run complete — branch ${bcode} (nothing was inserted)`);
+            render(`Dry run complete — ${label} (nothing was inserted)`);
             btn.disabled = false;
             btn.textContent = originalText;
             return;
         }
 
-        render(`Fill complete — branch ${bcode}`);
+        render(`Fill complete — ${label}`);
         checkBranch(row);
     });
 })();

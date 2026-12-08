@@ -65,9 +65,27 @@ const FILL_TABLES = [
 const GROUP_A_TABLES = ['LOGINBATCH', 'LOGOUTBATCH', 'PATIENT_BIO', 'PATIENT_VISITS', 'P_INVESTIGATIONS', 'PBILLING', 'PIVERIFIED', 'PIPARAMV1', 'PIPARAMVDTL'];
 const GROUP_B_TABLES = ['APPREQUEST', 'APPRCRESPONSE', 'PBCANCEL'];
 
+// Server copies of 253: here 253 is the source and these are the targets, reached from 253
+// over the named database link. Compared as whole-server totals (no BCODE filter).
+const SERVER_TARGETS = [
+    '201' => ['link' => 'D201', 'host' => '10.1.52.201'],
+    '237' => ['link' => 'D237', 'host' => '10.1.52.237'],
+];
+
 function branchDbLink(string $bcode): string
 {
     return 'd' . $bcode;
+}
+
+// Oracle reports a missing database link as ORA-02019; say which link 253 needs.
+function explainLinkError(string $message, string $link, string $host): string
+{
+    if (strpos($message, 'ORA-02019') !== false) {
+        return "253 has no database link {$link}. Create it on 253 with:\n"
+            . "CREATE PUBLIC DATABASE LINK {$link} CONNECT TO drl IDENTIFIED BY drl USING '{$host}:1521/drl'";
+    }
+
+    return $message;
 }
 
 
@@ -168,11 +186,13 @@ function connectToBranch(string $ip, int $timeoutSeconds = 6)
     return @oci_connect('drl', 'drl', $descriptor);
 }
 
-function fetchCount($conn, string $table, string $datecol, string $bcode, string $pfrom, string $pto): int
+// $bcode null counts every branch; $link counts the table on the far side of that database link.
+function fetchCount($conn, string $table, string $datecol, ?string $bcode, string $pfrom, string $pto, string $link = ''): int
 {
     [$from, $to] = periodBounds($pfrom, $pto);
 
-    $sql = "SELECT COUNT(*) AS CNT FROM {$table} WHERE " . dateWhere($datecol, $from, $to) . ' AND BCODE = ' . sqlStr($bcode);
+    $sql = "SELECT COUNT(*) AS CNT FROM {$table}" . ($link !== '' ? "@{$link}" : '') . ' WHERE ' . dateWhere($datecol, $from, $to)
+        . ($bcode !== null ? ' AND BCODE = ' . sqlStr($bcode) : '');
 
     try {
         $stmt = runQuery($conn, $sql, OCI_DEFAULT);
@@ -184,8 +204,12 @@ function fetchCount($conn, string $table, string $datecol, string $bcode, string
     return (int) $row['CNT'];
 }
 
-function rangeWhere(array $filter, string $bcode, string $from, string $to): string
+function rangeWhere(array $filter, ?string $bcode, string $from, string $to): string
 {
+    if ($bcode === null) {
+        return dateWhere($filter['datecol'], $from, $to);
+    }
+
     $bcodePart = $filter['mode'] === 'like'
         ? "{$filter['bcodeCol']} LIKE " . sqlStr($bcode . '%')
         : "{$filter['bcodeCol']} = " . sqlStr($bcode);
@@ -193,14 +217,14 @@ function rangeWhere(array $filter, string $bcode, string $from, string $to): str
     return dateWhere($filter['datecol'], $from, $to) . ' AND ' . $bcodePart;
 }
 
-function fetchPatientBioEmrs($conn, string $dblink, string $bcode, string $pfrom, string $pto): array
+function fetchPatientBioEmrs($conn, string $src, string $dst, ?string $bcode, string $pfrom, string $pto): array
 {
     [$from, $to] = periodBounds($pfrom, $pto);
 
     $def = FILL_TABLES['PATIENT_BIO'];
     $def['columns'] = ['EMR'];
 
-    $stmt = runQuery($conn, buildDeficitSql('PATIENT_BIO', $def, $dblink, $bcode, $from, $to));
+    $stmt = runQuery($conn, buildDeficitSql('PATIENT_BIO', $def, $src, $dst, $bcode, $from, $to));
 
     $emrs = [];
     while ($row = oci_fetch_array($stmt, OCI_ASSOC)) {
@@ -220,7 +244,9 @@ function emrInList(array $emrs): string
     return count($parts) === 1 ? $parts[0] : '(' . implode(' OR ', $parts) . ')';
 }
 
-function buildDeficitSql(string $table, array $def, string $dblink, string $bcode, string $from, string $to, array $emrs = []): string
+// Rows in the source copy of $table that the destination copy lacks. $src and $dst are table
+// suffixes: '' for 253 itself, '@LINK' for the database on the far side of a link.
+function buildDeficitSql(string $table, array $def, string $src, string $dst, ?string $bcode, string $from, string $to, array $emrs = []): string
 {
     $cols = implode(', ', $def['columns']);
     $f    = $def['filter'];
@@ -231,29 +257,29 @@ function buildDeficitSql(string $table, array $def, string $dblink, string $bcod
             $where .= ' AND ' . rangeWhere($f, $bcode, $from, $to);
         }
 
-        return "SELECT {$cols} FROM {$table}@{$dblink} WHERE {$where}\n"
+        return "SELECT {$cols} FROM {$table}{$src} WHERE {$where}\n"
             . "MINUS\n"
-            . "SELECT {$cols} FROM {$table} WHERE {$where}";
+            . "SELECT {$cols} FROM {$table}{$dst} WHERE {$where}";
     }
 
     if ($f['type'] === 'via') {
-        $lookupWhere = dateWhere($f['datecol'], $from, $to) . ' AND BCODE = ' . sqlStr($bcode);
+        $lookupWhere = dateWhere($f['datecol'], $from, $to) . ($bcode !== null ? ' AND BCODE = ' . sqlStr($bcode) : '');
 
-        return "SELECT {$cols}\nFROM {$table}@{$dblink}\nWHERE {$f['keyCol']} IN (\n"
-            . "    SELECT {$f['keyCol']} FROM {$f['lookup']}@{$dblink} WHERE {$lookupWhere}\n"
+        return "SELECT {$cols}\nFROM {$table}{$src}\nWHERE {$f['keyCol']} IN (\n"
+            . "    SELECT {$f['keyCol']} FROM {$f['lookup']}{$src} WHERE {$lookupWhere}\n"
             . "    MINUS\n"
-            . "    SELECT {$f['keyCol']} FROM {$f['lookup']} WHERE {$lookupWhere}\n"
+            . "    SELECT {$f['keyCol']} FROM {$f['lookup']}{$dst} WHERE {$lookupWhere}\n"
             . ')';
     }
 
     $where = rangeWhere($f, $bcode, $from, $to);
 
-    return "SELECT {$cols} FROM {$table}@{$dblink} WHERE {$where}\n"
+    return "SELECT {$cols} FROM {$table}{$src} WHERE {$where}\n"
         . "MINUS\n"
-        . "SELECT {$cols} FROM {$table} WHERE {$where}";
+        . "SELECT {$cols} FROM {$table}{$dst} WHERE {$where}";
 }
 
-function buildInsertSql(string $table, array $def, array $row): string
+function buildInsertSql(string $table, array $def, array $row, string $dst = ''): string
 {
     $values = [];
     foreach ($def['columns'] as $col) {
@@ -266,11 +292,11 @@ function buildInsertSql(string $table, array $def, array $row): string
         $values[] = $val;
     }
 
-    return 'INSERT INTO ' . $table . ' (' . implode(', ', $def['columns']) . ')'
+    return 'INSERT INTO ' . $table . $dst . ' (' . implode(', ', $def['columns']) . ')'
         . ' VALUES (' . implode(', ', $values) . ')';
 }
 
-function fillTable($conn, string $table, string $dblink, string $bcode, string $pfrom, string $pto, bool $dryRun = false, array $emrs = []): array
+function fillTable($conn, string $table, string $src, string $dst, ?string $bcode, string $pfrom, string $pto, bool $dryRun = false, array $emrs = []): array
 {
     $def = FILL_TABLES[$table];
     [$from, $to] = periodBounds($pfrom, $pto);
@@ -279,7 +305,7 @@ function fillTable($conn, string $table, string $dblink, string $bcode, string $
         return ['found' => 0, 'inserted' => 0, 'skipped' => 0, 'sql' => '', 'inserts' => [], 'insertsOmitted' => 0];
     }
 
-    $selectSql = buildDeficitSql($table, $def, $dblink, $bcode, $from, $to, $emrs);
+    $selectSql = buildDeficitSql($table, $def, $src, $dst, $bcode, $from, $to, $emrs);
 
     try {
         $sel = runQuery($conn, $selectSql);
@@ -302,7 +328,7 @@ function fillTable($conn, string $table, string $dblink, string $bcode, string $
     if ($dryRun) {
         $found = 0;
         while ($row = oci_fetch_array($sel, OCI_ASSOC + OCI_RETURN_NULLS)) {
-            $sql = buildInsertSql($table, $def, $row);
+            $sql = buildInsertSql($table, $def, $row, $dst);
             logQuery("-- DRY RUN (not executed)\n" . $sql);
             $keep($sql);
             if ($table === 'PATIENT_BIO') {
@@ -326,7 +352,7 @@ function fillTable($conn, string $table, string $dblink, string $bcode, string $
     $skipped  = 0;
 
     foreach ($rows as $row) {
-        $sql = buildInsertSql($table, $def, $row);
+        $sql = buildInsertSql($table, $def, $row, $dst);
         logQuery($sql);
         $keep($sql);
 

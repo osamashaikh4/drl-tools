@@ -15,7 +15,7 @@ return [
     ],
     'data-deficit' => [
         'name'        => 'Data Deficit',
-        'description' => 'Compare branch data with 253 for a period and fill the missing rows.',
+        'description' => 'Compare branch data with 253, and 253 with servers 201 / 237, for a period and fill the missing rows.',
         'folder'      => 'data-deficit',
         'color'       => 'orange',
         'icon'        => 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4',

@@ -9,6 +9,7 @@ installJsonErrorHandler();
 set_time_limit(0);
 
 $bcode  = $_POST['bcode'] ?? '';
+$server = $_POST['server'] ?? '';
 $group  = $_POST['group'] ?? '';
 $table  = $_POST['table'] ?? '';
 $pfrom  = $_POST['pfrom'] ?? '';
@@ -18,7 +19,7 @@ $dryRun = ($_POST['dryrun'] ?? '') === '1';
 $groupTables = $group === 'A' ? GROUP_A_TABLES : ($group === 'B' ? GROUP_B_TABLES : []);
 
 if (
-    !isset($connections[$bcode]) ||
+    ($server !== '' ? !isset(SERVER_TARGETS[$server]) : !isset($connections[$bcode])) ||
     !in_array($table, $groupTables, true) ||
     !preg_match('/^\d{4}-\d{2}-\d{2}$/', $pfrom) ||
     !preg_match('/^\d{4}-\d{2}-\d{2}$/', $pto)
@@ -31,21 +32,34 @@ if (
 $started = microtime(true);
 
 try {
-    $dblink = branchDbLink($bcode);
+    if ($server !== '') {
+        // 253 -> 201 / 237: read 253, write over 253's link to the server, all branches together.
+        $src      = '';
+        $dst      = '@' . SERVER_TARGETS[$server]['link'];
+        $scope    = null;
+        $key      = "srv{$server}|{$pfrom}|{$pto}";
+        $logLabel = "server {$server}";
+    } else {
+        // Branch -> 253: read the branch over its link, write to 253, that branch only.
+        $src      = '@' . branchDbLink($bcode);
+        $dst      = '';
+        $scope    = $bcode;
+        $key      = "{$bcode}|{$pfrom}|{$pto}";
+        $logLabel = "bcode {$bcode}";
+    }
 
-    $key   = "{$bcode}|{$pfrom}|{$pto}";
     $saved = $_SESSION['deficit_emrs'][$key] ?? null;
 
     $emrs = [];
     if (FILL_TABLES[$table]['filter']['type'] === 'emr') {
         if ($saved === null) {
-            $saved = fetchPatientBioEmrs($conn, $dblink, $bcode, $pfrom, $pto);
+            $saved = fetchPatientBioEmrs($conn, $src, $dst, $scope, $pfrom, $pto);
             $_SESSION['deficit_emrs'][$key] = $saved;
         }
         $emrs = $saved;
     }
 
-    $result = fillTable($conn, $table, $dblink, $bcode, $pfrom, $pto, $dryRun, $emrs);
+    $result = fillTable($conn, $table, $src, $dst, $scope, $pfrom, $pto, $dryRun, $emrs);
 
     if ($table === 'PATIENT_BIO') {
         $_SESSION['deficit_emrs'][$key] = array_values(array_unique(array_merge($saved ?? [], $result['foundEmrs'])));
@@ -73,12 +87,17 @@ try {
         @oci_rollback($conn);
     }
 
-    logQuery("-- FAILED {$table} (bcode {$bcode}): " . $ex->getMessage());
+    $error = $ex->getMessage();
+    if ($server !== '' && isset(SERVER_TARGETS[$server])) {
+        $error = explainLinkError($error, SERVER_TARGETS[$server]['link'], SERVER_TARGETS[$server]['host']);
+    }
+
+    logQuery('-- FAILED ' . $table . ' (' . ($logLabel ?? "bcode {$bcode}") . '): ' . $ex->getMessage());
 
     echo jsonResponse([
         'ok'      => false,
         'table'   => $table,
         'seconds' => round(microtime(true) - $started, 1),
-        'error'   => $ex->getMessage(),
+        'error'   => $error,
     ]);
 }

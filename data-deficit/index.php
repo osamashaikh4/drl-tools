@@ -60,6 +60,41 @@ $branchNames = loadBranchNames($conn);
             </tbody>
         </table>
     </div>
+
+    <div class="mt-8 bg-white rounded-2xl shadow-sm border border-slate-200 p-6 mb-6">
+        <h2 class="text-lg font-bold text-slate-900 mb-1">Server Copies: 253 &rarr; 201 / 237</h2>
+        <p class="text-sm text-slate-500 mb-4">Here 253 is the source: rows on 253 that 201 or 237 lack are copied to them over 253's database links. All branches together, same date range as above.</p>
+        <div class="flex flex-wrap items-center gap-4">
+            <button id="runServerCheck" class="bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm px-5 py-2.5 rounded-lg shadow disabled:opacity-60 disabled:cursor-not-allowed">Check 201 &amp; 237</button>
+        </div>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
+        <table class="w-full text-sm">
+            <thead class="bg-slate-50 text-slate-600 text-xs uppercase tracking-wider">
+                <tr>
+                    <th class="px-4 py-3 text-left">Server</th>
+                    <th class="px-4 py-3 text-left">Status</th>
+                    <th class="px-4 py-3 text-right">p_investigations (253 / server)</th>
+                    <th class="px-4 py-3 text-right">pbilling (253 / server)</th>
+                    <th class="px-4 py-3 text-right">PBCANCEL (253 / server)</th>
+                    <th class="px-4 py-3 text-left">Action</th>
+                </tr>
+            </thead>
+            <tbody id="serverResultsBody">
+                <?php foreach (SERVER_TARGETS as $server => $target): ?>
+                    <tr id="server-row-<?= htmlspecialchars($server) ?>" class="hover:bg-slate-50" data-server="<?= htmlspecialchars($server) ?>">
+                        <td class="px-4 py-2.5 font-semibold text-slate-800"><?= htmlspecialchars($server) ?> <span class="font-normal text-xs text-slate-400"><?= htmlspecialchars($target['host']) ?> &middot; link <?= htmlspecialchars($target['link']) ?></span></td>
+                        <td class="px-4 py-2.5 status-cell text-slate-400">Pending&hellip;</td>
+                        <td class="px-4 py-2.5 text-right tabular-nums pi-cell">&mdash;</td>
+                        <td class="px-4 py-2.5 text-right tabular-nums pb-cell">&mdash;</td>
+                        <td class="px-4 py-2.5 text-right tabular-nums pc-cell">&mdash;</td>
+                        <td class="px-4 py-2.5 action-cell"></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
 </div>
 
 <style>

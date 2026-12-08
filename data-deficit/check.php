@@ -10,13 +10,50 @@ require_once __DIR__ . '/deficit_lib.php';
 header('Content-Type: application/json');
 installJsonErrorHandler();
 
-$bcode = $_POST['bcode'] ?? '';
-$pfrom = $_POST['pfrom'] ?? '';
-$pto   = $_POST['pto'] ?? '';
+set_time_limit(0);
 
-if (!isset($connections[$bcode]) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $pfrom) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $pto)) {
+$bcode  = $_POST['bcode'] ?? '';
+$server = $_POST['server'] ?? '';
+$pfrom  = $_POST['pfrom'] ?? '';
+$pto    = $_POST['pto'] ?? '';
+
+$validDates = preg_match('/^\d{4}-\d{2}-\d{2}$/', $pfrom) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $pto);
+
+if (!$validDates || ($server !== '' ? !isset(SERVER_TARGETS[$server]) : !isset($connections[$bcode]))) {
     http_response_code(400);
     echo json_encode(['error' => 'Invalid request']);
+    exit();
+}
+
+// 253 -> 201 / 237: 253 is the source, the server is read over 253's database link to it, all branches together.
+if ($server !== '') {
+    $target = SERVER_TARGETS[$server];
+    $result = ['server' => $server, 'connected' => false];
+
+    try {
+        $local  = [];
+        $remote = [];
+        $match  = [];
+
+        foreach (COUNT_TABLES as $key => $def) {
+            try {
+                $remote[$key] = fetchCount($conn, $def['table'], $def['datecol'], null, $pfrom, $pto, $target['link']);
+            } catch (Throwable $ex) {
+                throw new RuntimeException(explainLinkError($ex->getMessage(), $target['link'], $target['host']));
+            }
+            $result['connected'] = true;
+            $local[$key] = fetchCount($conn, $def['table'], $def['datecol'], null, $pfrom, $pto);
+            $match[$key] = ($remote[$key] === $local[$key]);
+        }
+
+        $result['local']  = $local;
+        $result['remote'] = $remote;
+        $result['match']  = $match;
+    } catch (Throwable $ex) {
+        $result['error'] = $ex->getMessage();
+    }
+
+    echo jsonResponse($result);
     exit();
 }
 

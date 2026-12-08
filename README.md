@@ -14,7 +14,7 @@ drl-tools/
 ├── header.php / footer.php   shared <head>, assets and top nav
 ├── assets/            tailwind, jquery, select2, iziToast
 ├── commands/          run INSERT/UPDATE on branches
-├── data-deficit/      branch vs 253 deficit check & fill (logs go to data-deficit/logs/)
+├── data-deficit/      branch vs 253, and 253 vs 201 / 237, deficit check & fill (logs go to data-deficit/logs/)
 ├── users/             add/copy/transfer/manage users (+ its own conn.php for 254 and system account)
 ├── cards/             new card / copy cards (ICARDS + IC_HOLDERS) between branches
 ├── dengue/            dengue report: Record + Count sheets in one Excel (PhpSpreadsheet in dengue/vendor/)
