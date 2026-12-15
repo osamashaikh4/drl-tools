@@ -370,6 +370,103 @@ function zk_delete_punch(callable $open, array $r, bool $dryRun, int $settleSeco
     return ['ok' => true, 'dryRun' => false, 'verified' => true, 'rewritten' => count($restore), 'records' => count($after)];
 }
 
+// Delete every attendance record from $from 00:00:00 to $to 23:59:59 (Y-m-d dates, both included)
+// with CMD_TIME_ATTLOG_DELE, then read the log again to prove that everything in the range went and
+// nothing outside it did; any record outside the range that went is written back and checked.
+function zk_delete_range(callable $open, string $from, string $to, bool $dryRun, int $settleSeconds = 2): array
+{
+    $fail  = fn(string $stage, string $error, array $extra = []) => ['ok' => false, 'stage' => $stage, 'error' => $error] + $extra;
+    $start = $from . ' 00:00:00';
+    $end   = $to . ' 23:59:59';
+    $in    = fn(array $r) => $r[0] >= $start && $r[0] <= $end;
+
+    $zk = $open();
+    if (!$zk) {
+        return $fail('connect', 'The device did not answer.');
+    }
+    try {
+        $before = zk_records($zk);
+        if (is_string($before)) {
+            return $fail('read', $before);
+        }
+        $inRange = array_values(array_filter($before, $in));
+        if (!$inRange) {
+            return $fail('validate', "There are no records from {$from} to {$to}; nothing was changed");
+        }
+        if ($dryRun) {
+            return ['ok' => true, 'dryRun' => true, 'delete' => count($inRange), 'records' => count($before)];
+        }
+        $zk->disableDevice();
+        try {
+            $zk->_command(ZK_CMD_TIME_ATTLOG_DELE, pack('VV', ZK\Util::encodeTime($start), ZK\Util::encodeTime($end)));
+            $acked = zk_ack($zk);
+            if ($acked) {
+                $zk->_command(ZK_CMD_REFRESHDATA, '');
+            }
+        } finally {
+            $zk->enableDevice();
+        }
+    } finally {
+        zk_close($zk);
+    }
+    if (!$acked) {
+        return $fail('delete', 'The device refused the delete; nothing was changed');
+    }
+
+    $read = function () use ($open, $settleSeconds) {
+        sleep($settleSeconds);
+        $zk = $open();
+        if (!$zk) {
+            return 'the device did not answer';
+        }
+        $records = zk_records($zk);
+        zk_close($zk);
+        return $records;
+    };
+    $unsure = 'The device took the delete but the check read failed. Look in the attendance log before doing anything else';
+    $keep   = array_values(array_filter($before, fn($r) => !$in($r)));
+
+    $after = $read();
+    if (is_string($after)) {
+        return $fail('verify', "{$unsure}: {$after}", ['changed' => true]);
+    }
+    $left = array_values(array_filter($after, $in));
+    if (count($left) === count($inRange)) {
+        return $fail('verify', 'The device acknowledged the delete but the records are still there', ['changed' => false]);
+    }
+    $restore = zk_records_minus($keep, $after);
+    if ($restore) {
+        $zk = $open();
+        if (!$zk) {
+            return $fail('restore', 'Records outside the range went too and could not be written back (the device did not answer): ' . json_encode($restore), ['changed' => true, 'lost' => $restore]);
+        }
+        $zk->disableDevice();
+        try {
+            foreach ($restore as $x) {
+                zk_set_record($zk, $x);
+            }
+            $zk->_command(ZK_CMD_REFRESHDATA, '');
+        } finally {
+            $zk->enableDevice();
+            zk_close($zk);
+        }
+        $after = $read();
+        if (is_string($after)) {
+            return $fail('verify', "{$unsure}: {$after}", ['changed' => true]);
+        }
+        $left = array_values(array_filter($after, $in));
+    }
+    $lost = zk_records_minus($keep, $after);
+    if ($lost) {
+        return $fail('restore', 'Records outside the range went too and are still missing: ' . json_encode($lost), ['changed' => true, 'lost' => $lost]);
+    }
+    if ($left) {
+        return $fail('verify', count($left) . ' of ' . count($inRange) . ' records in the range are still on the device', ['changed' => true]);
+    }
+
+    return ['ok' => true, 'dryRun' => false, 'verified' => true, 'deleted' => count($inRange), 'rewritten' => count($restore), 'records' => count($after)];
+}
+
 // Change a punch's time, type or verify mode (same person): delete the old record, add the new
 // one, and put the old one back if the new one cannot be added. $old is [time, userid, punch,
 // verify] from the log, $new a zk_punch_input() punch for the same user ID.

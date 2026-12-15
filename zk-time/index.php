@@ -30,7 +30,7 @@ if (isset($_GET['api'])) {
     $ip     = $devices[$key]['ip'];
     $tcp    = !empty($devices[$key]['tcp']);
     $isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
-    $writes = ['settime', 'saveuser', 'deluser', 'addpunch', 'editpunch', 'delpunch', 'danger'];
+    $writes = ['settime', 'saveuser', 'deluser', 'addpunch', 'editpunch', 'delpunch', 'delrange', 'danger'];
     if (in_array($api, $writes, true) !== $isPost) {
         $reply(['ok' => false, 'error' => 'Wrong request method'], 405);
     }
@@ -243,6 +243,29 @@ if (isset($_GET['api'])) {
             zk_log_punch(['by' => current_user(), 'device' => $key, 'ip' => $ip, 'action' => $api, 'dry' => $dry, 'old' => $old, 'new' => $new, 'result' => $res]);
             $reply($res);
 
+        // Delete all attendance records between two dates (both whole days included). dry=1 only
+        // counts; a real delete needs the device key typed as confirmation.
+        case 'delrange':
+            $from = (string) ($_POST['from'] ?? '');
+            $to   = (string) ($_POST['to'] ?? '');
+            $ok   = fn($d) => preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) && ($dt = DateTime::createFromFormat('!Y-m-d', $d)) && $dt->format('Y-m-d') === $d && $d >= '2000-01-01';
+            if (!$ok($from) || !$ok($to)) {
+                $reply(['ok' => false, 'error' => 'Pick valid From and To dates']);
+            }
+            if ($from > $to) {
+                $reply(['ok' => false, 'error' => 'From must not be after To']);
+            }
+            $dry = !empty($_POST['dry']);
+            if (!$dry && ($_POST['confirm'] ?? '') !== $key) {
+                $reply(['ok' => false, 'error' => 'Confirmation did not match']);
+            }
+            $res = zk_delete_range(fn() => zk_open($ip, $tcp), $from, $to, $dry);
+            if (!$dry) {
+                zk_forget_attendance($ip);
+            }
+            zk_log_punch(['by' => current_user(), 'device' => $key, 'ip' => $ip, 'action' => 'delrange', 'dry' => $dry, 'from' => $from, 'to' => $to, 'result' => $res]);
+            $reply($res);
+
         // Destructive / maintenance actions. The page makes the operator type the device key first.
         case 'danger':
             $op = (string) ($_POST['op'] ?? '');
@@ -399,6 +422,17 @@ include __DIR__ . '/../header.php';
 
         <!-- Maintenance -->
         <section class="section hidden" data-s="maintenance">
+            <form id="rangeForm" class="bg-white rounded-2xl border border-red-200 shadow-sm p-5 mb-4">
+                <h3 class="text-sm font-bold text-slate-900">Delete attendance in a date range</h3>
+                <p class="text-xs text-slate-500 mt-1">Deletes every punch, for everyone, from the start of From to the end of To. The log is read again afterwards to make sure only those records went; any other record that went missing is written back. Export the range first.</p>
+                <div class="flex flex-wrap items-end gap-3 mt-4">
+                    <label class="text-xs font-semibold text-slate-600">From <input name="from" type="date" required class="mt-1 rounded-lg border border-slate-300 text-sm p-2"></label>
+                    <label class="text-xs font-semibold text-slate-600">To <input name="to" type="date" required class="mt-1 rounded-lg border border-slate-300 text-sm p-2"></label>
+                    <button type="button" id="checkRange" class="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60">Count (dry run)</button>
+                    <button type="submit" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-semibold text-white disabled:opacity-60">Delete range</button>
+                </div>
+                <p id="rangeResult" class="text-xs mt-3"></p>
+            </form>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <?php
                 $danger = [
@@ -681,6 +715,11 @@ include __DIR__ . '/../header.php';
             $('#savePunch').text(a ? 'Save changes' : 'Add to device');
             $pf.find('[name=userid]').val(a ? a[1] : '').prop('readOnly', !!a);
             if (a) { $pf.find('[name=time]').val(a[0].replace(' ', 'T')); $pf.find('[name=punch]').val(a[4]); $pf.find('[name=verify]').val(a[5]); }
+            else {
+                // Start from now, seconds included, so a changed date or hour keeps the current seconds.
+                const n = new Date(), p2 = (x) => String(x).padStart(2, '0');
+                $pf.find('[name=time]').val(`${ymd(n)}T${p2(n.getHours())}:${p2(n.getMinutes())}:${p2(n.getSeconds())}`);
+            }
             if (users.length) { punchUsers(); punchUserName(); }
             else api('users').done((r) => { if (r.ok) { users = r.users; punchUsers(); punchUserName(); } });
             $pf.find(a ? '[name=time]' : '[name=userid]').trigger('focus');
@@ -724,6 +763,37 @@ include __DIR__ . '/../header.php';
         });
         $('#checkPunch').on('click', () => sendPunch(true));
         $pf.on('submit', (e) => { e.preventDefault(); sendPunch(false); });
+
+        // ---- Delete a date range ----------------------------------------------------------------
+        const $rf = $('#rangeForm');
+        function sendRange(dry) {
+            if (!$rf[0].reportValidity()) return;
+            const data = Object.fromEntries(new FormData($rf[0]));
+            if (data.from > data.to) return toast(false, 'From must not be after To');
+            const span = data.from === data.to ? data.from : `${data.from} to ${data.to}`;
+            if (!dry) {
+                const typed = prompt(`Delete ALL attendance records from ${span} on ${DEVICES[current].name} (${DEVICES[current].ip})?\n\nThis cannot be undone. Type the device key "${current}" to confirm:`);
+                if (typed === null) return;
+                if (typed !== current) return toast(false, 'Confirmation did not match; nothing was done');
+                data.confirm = typed;
+            } else data.dry = 1;
+            const $btns = $rf.find('button').prop('disabled', true);
+            $('#rangeResult').html(SPINNER + (dry ? ' Counting records in the device log…' : ' Deleting, then reading the log again to confirm (a large log takes minutes)…'));
+            api('delrange', data, 'POST').done((r) => {
+                if (!r.ok) {
+                    $('#rangeResult').html('<span class="text-red-600">' + esc(r.error) + '</span>');
+                    if (r.changed) { attRows = []; $('#attInfo').text(''); }
+                    return toast(false, r.error);
+                }
+                if (r.dryRun) return $('#rangeResult').html(`<span class="text-emerald-700">${fmt(r.delete)} of ${fmt(r.records)} records are from ${esc(span)}. Nothing was deleted.</span>`);
+                $('#rangeResult').html(`<span class="text-emerald-700">Deleted and confirmed: ${fmt(r.deleted)} records from ${esc(span)}${r.rewritten ? ` (${fmt(r.rewritten)} record(s) outside the range written back)` : ''}. ${fmt(r.records)} records left on the device.</span>`);
+                toast(true, `${fmt(r.deleted)} records deleted`);
+                attRows = []; $('#attBody').empty(); $('#attInfo').text('');
+            }).fail(() => { $('#rangeResult').html('<span class="text-red-600">Request failed. Check the attendance log before trying again.</span>'); toast(false, 'Request failed'); })
+              .always(() => $btns.prop('disabled', false));
+        }
+        $('#checkRange').on('click', () => sendRange(true));
+        $rf.on('submit', (e) => { e.preventDefault(); sendRange(false); });
 
         // ---- Maintenance ----------------------------------------------------------------------
         $('.danger').on('click', function() {
