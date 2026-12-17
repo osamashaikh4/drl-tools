@@ -13,10 +13,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $sourceEcodes   = array_values(array_unique(array_filter(array_map('trim', is_array($_POST['ecode'])
             ? $_POST['ecode']
             : preg_split('/[\s,]+/', (string)$_POST['ecode'])), 'strlen')));
+        // The branch the users are copied from; 01 (the main server) unless another is chosen.
+        $sourceBcode    = trim((string)($_POST['source_bcode'] ?? '01'));
         // "All branches" is expanded here, so it always means every branch the tool knows about.
         $targetBranches = isset($_POST['all_branches'])
             ? array_map('strval', array_keys(get_branches_list($conn, $connections)))
             : (array)($_POST['bcode'] ?? []);
+        // A user is never copied onto the branch it is copied from.
+        $targetBranches = array_values(array_filter($targetBranches, function ($b) use ($sourceBcode) {
+            return (string)$b !== $sourceBcode;
+        }));
         $userPassword   = trim($_POST['user_password'] ?? '');
         $isIncharge     = isset($_POST['IS_INCHARGE']) ? true : false;
 
@@ -24,8 +30,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // inside copy_user_to_branch(); this passed value is just a fallback.
         $userType       = 'LAB';
 
-        if (empty($sourceEcodes) || empty($targetBranches) || empty($userPassword)) {
-            $errorMsg = "Please select at least one user, at least one target branch and enter a password.";
+        if ($sourceBcode === '' || !isset($connections[$sourceBcode])) {
+            $errorMsg = "Please select a source branch.";
+        } elseif (empty($sourceEcodes) || empty($targetBranches) || empty($userPassword)) {
+            $errorMsg = "Please select at least one user, at least one target branch (other than the source) and enter a password.";
+        } elseif (!($sourceConn = ($sourceBcode === '01' ? $main_conn : connect_branch_db($sourceBcode, $connections)))) {
+            $errorMsg = "Could not connect to source branch {$sourceBcode}.";
         } else {
             $allStatus = [];
             foreach ($targetBranches as $bcode) {
@@ -45,7 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         }
                         // Every user is copied over the same branch connections, with the same password.
                         foreach ($sourceEcodes as $sourceEcode) {
-                            $res = copy_user_to_branch($main_conn, $bconn, $bcode, $sourceEcode, $userPassword, $userType, $isIncharge, $adminConn);
+                            $res = copy_user_to_branch($sourceConn, $bconn, $bcode, $sourceEcode, $userPassword, $userType, $isIncharge, $adminConn);
                             // With several users, label each result row with whose copy it belongs to.
                             if (count($sourceEcodes) > 1) {
                                 foreach ($res as &$row) {
@@ -81,8 +91,11 @@ function chosen($key, $value)
 
 include __DIR__ . '/header.php';
 
-$branches  = get_branches_list($conn, $connections);
-$employees = get_employees_list($main_conn);
+$branches = get_branches_list($conn, $connections);
+// Source branch: kept after a rejected submit, else 01 (the main server).
+$sourceSelected = (string)($old['source_bcode'] ?? '01');
+// Employees chosen before a rejected submit, reselected once the source's list has loaded.
+$oldEcodes = isset($old['ecode']) ? array_values(array_filter(array_map('trim', (array)$old['ecode']), 'strlen')) : [];
 ?>
 
 <div class="max-w-4xl mx-auto py-10 px-4 sm:px-6 lg:px-8">
@@ -105,24 +118,28 @@ $employees = get_employees_list($main_conn);
         <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
             <h2 class="text-base font-bold text-slate-900 mb-4 pb-3 border-b border-slate-100 flex items-center gap-2">
                 <span class="w-6 h-6 rounded-full bg-indigo-100 text-indigo-600 text-xs flex items-center justify-center font-bold">1</span>
-                Select Employee(s)
+                Select Source Branch &amp; Employee(s)
             </h2>
 
-            <div>
-                <label class="block text-sm font-semibold text-slate-700 mb-2">Employee(s) <span class="text-red-500">*</span></label>
-                <?php if (!empty($employees)): ?>
-                    <select required class="user_select w-full" multiple="multiple" name="ecode[]">
-                        <?php foreach ($employees as $emp): ?>
-                            <option value="<?= htmlspecialchars($emp['ECODE']) ?>" <?= chosen('ecode', $emp['ECODE']) ?>>
-                                <?= htmlspecialchars($emp['ENAME'] . ' (' . $emp['ECODE'] . ')') ?>
-                            </option>
+            <div class="space-y-5">
+                <div>
+                    <label class="block text-sm font-semibold text-slate-700 mb-2">Source Branch <span class="text-red-500">*</span></label>
+                    <select required class="source_branch_select w-full" name="source_bcode">
+                        <?php foreach ($branches as $bcode => $bname): ?>
+                            <option value="<?= htmlspecialchars($bcode) ?>" <?= (string)$bcode === $sourceSelected ? 'selected' : '' ?>><?= htmlspecialchars($bcode . ' - ' . $bname) ?></option>
                         <?php endforeach; ?>
                     </select>
-                <?php else: ?>
-                    <input type="text" name="ecode" value="<?= field('ecode') ?>" required placeholder="Enter ECODEs manually, separated by commas (e.g. 1042, 1043)" class="w-full rounded-lg border-slate-300 border text-sm p-3 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
-                    <p class="text-xs text-amber-600 mt-1">Note: Could not query employee list automatically from main branch database.</p>
-                <?php endif; ?>
-                <!-- <p class="text-xs text-slate-500 mt-2">Data will be pulled from <span class="font-mono text-slate-700 font-semibold">EMP</span>, <span class="font-mono text-slate-700 font-semibold">FSTARTUP</span>, <span class="font-mono text-slate-700 font-semibold">UROLES</span>, and <span class="font-mono text-slate-700 font-semibold">URPIVS</span> tables on the main branch.</p> -->
+                </div>
+
+                <div>
+                    <label class="block text-sm font-semibold text-slate-700 mb-2">Employee(s) <span class="text-red-500">*</span></label>
+                    <div id="employeePicker">
+                        <select required disabled class="user_select w-full" multiple="multiple" name="ecode[]" data-old="<?= htmlspecialchars(json_encode($oldEcodes)) ?>"></select>
+                    </div>
+                    <!-- Used only when the source branch's employee list cannot be loaded. -->
+                    <input type="text" id="manualEcodes" name="ecode" disabled value="<?= htmlspecialchars(implode(', ', $oldEcodes)) ?>" placeholder="Enter ECODEs manually, separated by commas (e.g. 1042, 1043)" class="hidden w-full rounded-lg border-slate-300 border text-sm p-3 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                    <p id="employeeHint" class="text-xs text-slate-500 mt-1.5 tabular-nums"></p>
+                </div>
             </div>
         </div>
 
@@ -204,6 +221,74 @@ $employees = get_employees_list($main_conn);
         $('.branches_select').select2({
             placeholder: "Select target branches",
         });
+        $('.source_branch_select').select2({
+            placeholder: "Select source branch",
+        });
+
+        // Employees come from the chosen source branch.
+        const $employee = $('.user_select');
+        const $manual = $('#manualEcodes');
+        const $hint = $('#employeeHint');
+        const SPINNER = '<span class="spinner" aria-hidden="true"></span>';
+        let loadToken = 0; // the newest source wins; late answers for an older pick are ignored
+        let restoreEcodes = $employee.data('old') || []; // reselect after a rejected submit, once
+
+        // The manual ECODE box stands in for the picker when a branch's list cannot be loaded.
+        function useManual(on) {
+            $('#employeePicker').toggleClass('hidden', on);
+            $employee.prop('disabled', on).prop('required', !on);
+            $manual.toggleClass('hidden', !on).prop('disabled', !on).prop('required', on);
+        }
+
+        function loadEmployeesForSource(bcode) {
+            const token = ++loadToken;
+            useManual(false);
+            $employee.prop('disabled', true).empty().trigger('change');
+            $hint.html(SPINNER + ' Loading employees from branch ' + $('<span>').text(bcode).html() + '…');
+
+            $.getJSON('ajax_employees.php', { bcode: bcode })
+                .done(function(data) {
+                    if (token !== loadToken) return;
+                    if (!data.length) return loadFailed(bcode);
+                    const frag = document.createDocumentFragment();
+                    data.forEach(function(emp) {
+                        frag.appendChild(new Option(emp.ename + ' (' + emp.ecode + ')', emp.ecode, false, false));
+                    });
+                    $employee.empty()[0].appendChild(frag);
+                    if (restoreEcodes.length) $employee.val(restoreEcodes);
+                    restoreEcodes = [];
+                    $employee.prop('disabled', false).trigger('change');
+                    $hint.text(data.length.toLocaleString('en-US') + ' employee' + (data.length === 1 ? '' : 's') + ' on branch ' + bcode + '.');
+                })
+                .fail(function() {
+                    if (token !== loadToken) return;
+                    loadFailed(bcode);
+                });
+        }
+        function loadFailed(bcode) {
+            useManual(true);
+            $hint.empty()
+                .append($('<span class="text-amber-600">').text('Could not load employees from branch ' + bcode + ' — enter ECODEs manually. '))
+                .append('<button type="button" id="retryEmployees" class="font-semibold text-indigo-700 hover:text-indigo-600 underline underline-offset-2">Retry</button>');
+        }
+        $hint.on('click', '#retryEmployees', function() { loadEmployeesForSource($('.source_branch_select').val()); });
+
+        // A user is never copied onto its own source branch.
+        function lockTargetToSource() {
+            const sourceVal = $('.source_branch_select').val();
+            const $target = $('.branches_select');
+            $target.find('option').prop('disabled', false);
+            $target.find('option[value="' + $.escapeSelector(sourceVal) + '"]').prop('disabled', true).prop('selected', false);
+            $target.trigger('change');
+        }
+
+        $('.source_branch_select').on('change', function() {
+            restoreEcodes = [];
+            loadEmployeesForSource($(this).val());
+            lockTargetToSource();
+        });
+        loadEmployeesForSource($('.source_branch_select').val());
+        lockTargetToSource();
         // "All branches": the server expands it to every branch, so the picker is set aside while it is ticked.
         const $allBranches = $('#allBranches');
         function applyAllBranches() {

@@ -1050,7 +1050,7 @@ function copy_user_to_branch($mainConn, $bconn, $bcode, $ecode, $dbPassword = ''
     $results = [];
 
     if (!$mainConn) {
-        $results[] = ['bcode' => $bcode, 'query' => 'Connect', 'status' => 'Main database connection unavailable'];
+        $results[] = ['bcode' => $bcode, 'query' => 'Connect', 'status' => 'Source database connection unavailable'];
         return $results;
     }
 
@@ -1060,13 +1060,13 @@ function copy_user_to_branch($mainConn, $bconn, $bcode, $ecode, $dbPassword = ''
     @oci_bind_by_name($empStmt, ":ecode", $ecode);
     if (!@oci_execute($empStmt)) {
         $err = oci_error($empStmt);
-        $results[] = ['bcode' => $bcode, 'query' => "SELECT EMP for {$ecode}", 'status' => 'Failed to fetch user from main DB: ' . ($err['message'] ?? '')];
+        $results[] = ['bcode' => $bcode, 'query' => "SELECT EMP for {$ecode}", 'status' => 'Failed to fetch user from source DB: ' . ($err['message'] ?? '')];
         return $results;
     }
 
     $empRow = oci_fetch_array($empStmt, OCI_ASSOC + OCI_RETURN_NULLS);
     if (!$empRow) {
-        $results[] = ['bcode' => $bcode, 'query' => "SELECT EMP for {$ecode}", 'status' => "Employee with ECODE '{$ecode}' not found on main branch"];
+        $results[] = ['bcode' => $bcode, 'query' => "SELECT EMP for {$ecode}", 'status' => "Employee with ECODE '{$ecode}' not found on source branch"];
         return $results;
     }
 
@@ -1090,7 +1090,7 @@ function copy_user_to_branch($mainConn, $bconn, $bcode, $ecode, $dbPassword = ''
 
         if (!@oci_execute($sStmt)) {
             $err = oci_error($sStmt);
-            $subResults[] = ['bcode' => $bcode, 'query' => "Fetch {$tableName}", 'status' => "Error reading {$tableName} from main DB: " . ($err['message'] ?? '')];
+            $subResults[] = ['bcode' => $bcode, 'query' => "Fetch {$tableName}", 'status' => "Error reading {$tableName} from source DB: " . ($err['message'] ?? '')];
             return $subResults;
         }
 
